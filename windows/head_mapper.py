@@ -145,6 +145,7 @@ class RelativeConfig:
     y_gain: float = 1.5  # extra vertical gain: nodding is more tiring than turning
     smoothing: float = 0.4  # 0..1, higher = snappier, lower = smoother
     max_gap: float = 0.3  # seconds; a longer gap in data restarts tracking
+    swap_xy: bool = False  # for an AirPod held in the hand a quarter turn from ear position
     invert_x: bool = False
     invert_y: bool = False
 
@@ -177,6 +178,9 @@ def step_relative(
     threshold = cfg.stop_speed if state.moving else cfg.start_speed
     if speed < threshold:
         return RelativeState(sample.t, smooth_yaw, smooth_pitch), (0, 0)
+
+    if cfg.swap_xy:
+        d_yaw, d_pitch = d_pitch, d_yaw
 
     accel = min(cfg.max_accel, max(cfg.min_accel, speed / cfg.accel_speed))
     gain = cfg.px_per_degree * accel

@@ -90,6 +90,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="absolute mode: degrees of wobble to ignore")
     p.add_argument("--invert-x", action="store_true", help="flip left/right")
     p.add_argument("--invert-y", action="store_true", help="flip up/down")
+    p.add_argument("--swap-xy", action="store_true",
+                   help="swap the two movement axes (AirPod held sideways in the hand)")
     p.add_argument("--head-clicks", action="store_true",
                    help="also click by nodding (left) or tilting the head (right)")
     p.add_argument("--dry-run", action="store_true", help="print instead of moving the mouse")
@@ -343,6 +345,7 @@ def build_receiver(args: argparse.Namespace, mouse) -> Receiver:
     relative_cfg = None if args.absolute else RelativeConfig(
         px_per_degree=speed, start_speed=args.still,
         stop_speed=args.still / 2, invert_x=args.invert_x, invert_y=args.invert_y,
+        swap_xy=args.swap_xy,
     )
     return Receiver(mouse, mapper_cfg, GestureConfig(), args.head_clicks,
                     args.debug, relative_cfg)
