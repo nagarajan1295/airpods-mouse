@@ -1,0 +1,234 @@
+"""Calibrated "look where you want the cursor" mode for one or more monitors.
+
+Head angle maps to a fixed spot on the desktop, measured from the pose taken at
+the last recenter. Turning past a screen edge only pins the cursor there; turn
+back and it is exactly where it was, so the alignment never slips.
+
+F3 calibrates (the cursor jumps to each spot; look at it and press F3 again),
+F9 recenters after you shift in your seat, F4 switches to tilt-to-scroll.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+from head_mapper import GestureState, RelativeConfig, Sample, wrap_degrees
+from receiver import Receiver
+
+log = logging.getLogger("airpods-mouse")
+
+CALIBRATION_FILE = Path(__file__).with_name("desk_calibration.json")
+EDGE = 10  # pixels in from the desktop edge for calibration targets
+MIN_ANGLE = 4.0  # a calibration point closer than this to centre is a mistake
+SCROLL_GAIN = 60.0  # wheel units per second, per degree past the dead zone (120 = 1 notch)
+SCROLL_MAX = 3000.0
+STEPS = ("left", "right", "top", "bottom")
+
+
+@dataclass
+class Calibration:
+    cx: int  # where the cursor sits when the head is at its neutral pose
+    cy: int
+    # head angle (degrees from neutral, signed) when looking at each edge
+    left: float
+    right: float
+    top: float
+    bottom: float
+    sensitivity: float = 1.0  # above 1 = less head movement needed
+    scroll_speed: float = 1.0
+
+
+def default_calibration(screen: tuple[int, int]) -> Calibration:
+    """Rough guess until F3 is used: the main screen is about 50 degrees wide."""
+    w, h = screen
+    per_degree = w / 50.0
+    return Calibration(w // 2, h // 2, left=(w // 2) / per_degree, right=-(w // 2) / per_degree,
+                       top=15.0, bottom=-15.0)
+
+
+def axis_position(angle: float, a_angle: float, a_px: int, b_angle: float, b_px: int,
+                  centre: int, sensitivity: float) -> float:
+    """Pixel for a head angle, interpolating between centre and whichever edge it leans to."""
+    if angle * a_angle > 0:
+        return centre + (a_px - centre) * min(1e3, angle / a_angle * sensitivity)
+    return centre + (b_px - centre) * (angle / b_angle * sensitivity)
+
+
+class DeskReceiver(Receiver):
+    def __init__(self, *args, scroll_dead_zone: float = 2.5,
+                 path: Path | None = CALIBRATION_FILE) -> None:
+        super().__init__(*args)
+        # A relative config keeps the base class from auto-recentering on resume.
+        self._relative_cfg = self._relative_cfg or RelativeConfig()
+        self._path = path
+        self._scroll_dead_zone = scroll_dead_zone
+        screen = (self._mapper_cfg.screen_w, self._mapper_cfg.screen_h)
+        self.cal = self._load() or default_calibration(screen)
+        self._zero: Sample | None = None  # head pose that means "centre"
+        self._scroll_zero = 0.0
+        self._scroll_carry = 0.0
+        self._scroll_t: float | None = None
+        self._smooth = (0.0, 0.0)
+        self._held = (0.0, 0.0)
+        self._step: int | None = None  # calibration step in progress
+        self._new: dict[str, float] = {}
+        self._new_centre = (0, 0)
+
+    # ----- saved calibration -----
+
+    def _load(self) -> Calibration | None:
+        if self._path is None or not self._path.exists():
+            return None
+        try:
+            return Calibration(**json.loads(self._path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning("Ignoring unreadable calibration %s: %s", self._path, exc)
+            return None
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        try:
+            self._path.write_text(json.dumps(asdict(self.cal)), encoding="utf-8")
+        except OSError as exc:
+            log.warning("Couldn't save calibration: %s", exc)
+
+    # ----- keys -----
+
+    def recenter(self) -> None:
+        """F9: the way you're holding your head now means the calibrated centre."""
+        sample = self._last_sample
+        if sample is None:
+            return
+        self._zero = sample
+        self._center_roll = sample.roll
+        self._smooth = self._held = (0.0, 0.0)
+        self._scroll_zero = sample.pitch
+        self._gestures = GestureState()
+        if not self.scrolling and not self.paused:
+            self._mouse.move(self.cal.cx, self.cal.cy)
+        log.info("Recentered")
+
+    def toggle_scroll(self) -> None:
+        super().toggle_scroll()
+        if self._last_sample is not None:
+            self._scroll_zero = self._last_sample.pitch  # level = however you look now
+        self._scroll_carry = 0.0
+        self._scroll_t = None
+
+    def adjust_speed(self, factor: float) -> None:
+        """F6/F7: scroll speed in scroll mode, otherwise cursor sensitivity."""
+        if self.scrolling:
+            self.cal.scroll_speed = min(10.0, max(0.1, self.cal.scroll_speed * factor))
+            log.info("Scroll speed %.2fx", self.cal.scroll_speed)
+        else:
+            self.cal.sensitivity = min(3.0, max(0.4, self.cal.sensitivity * factor))
+            log.info("Cursor sensitivity %.2fx", self.cal.sensitivity)
+        self._save()
+
+    # ----- calibration -----
+
+    def _target(self, step: str) -> tuple[int, int]:
+        left, top, right, bottom = self._bounds
+        cx, cy = self._new_centre
+        # top and bottom are those of the main screen, where the centre normally is
+        screen_h = self._mapper_cfg.screen_h
+        return {"left": (left + EDGE, cy), "right": (right - EDGE, cy),
+                "top": (cx, EDGE), "bottom": (cx, screen_h - EDGE)}[step]
+
+    def calibrate_step(self) -> None:
+        """F3: start calibrating, or record the head angle for the current spot."""
+        sample = self._last_sample
+        if sample is None:
+            log.info("No head data yet: tap Start in the iPhone app first")
+            return
+        if self._step is None:
+            self.scrolling = False
+            self._new_centre = self._mouse.position()
+            self._zero = sample
+            self._new = {}
+            self._step = 0
+        else:
+            name = STEPS[self._step]
+            if name in ("left", "right"):
+                angle = wrap_degrees(sample.yaw - self._zero.yaw)
+            else:
+                angle = sample.pitch - self._zero.pitch
+            opposite = self._new.get({"right": "left", "bottom": "top"}.get(name, ""))
+            if abs(angle) < MIN_ANGLE or (opposite is not None and angle * opposite > 0):
+                log.info("That didn't look like the %s spot (%.0f degrees). Look at the "
+                         "cursor and press F3 again.", name, angle)
+                return
+            self._new[name] = angle
+            self._step += 1
+        if self._step < len(STEPS):
+            name = STEPS[self._step]
+            self._mouse.move(*self._target(name))
+            log.info("Look at the cursor (%s), hold still, press F3", name)
+            return
+        self.cal = replace(self.cal, cx=self._new_centre[0], cy=self._new_centre[1], **self._new)
+        self._step = None
+        self._save()
+        log.info("Calibrated: left %.0f, right %.0f, top %.0f, bottom %.0f degrees",
+                 self.cal.left, self.cal.right, self.cal.top, self.cal.bottom)
+        self.recenter_to(self._zero)
+
+    def recenter_to(self, zero: Sample) -> None:
+        self._zero = zero
+        self._smooth = self._held = (0.0, 0.0)
+
+    # ----- head samples -----
+
+    def _scroll_sample(self, sample: Sample) -> None:
+        last, self._scroll_t = self._scroll_t, sample.t
+        if last is None or not 0.0 < sample.t - last <= 0.3 or self.paused:
+            return
+        tilt = sample.pitch - self._scroll_zero
+        past = abs(tilt) - self._scroll_dead_zone
+        if past <= 0:
+            self._scroll_carry = 0.0
+            return
+        rate = min(SCROLL_MAX, past * SCROLL_GAIN * self.cal.scroll_speed)
+        self._scroll_carry += (rate if tilt > 0 else -rate) * (sample.t - last)
+        amount = int(self._scroll_carry)
+        if amount:
+            self._scroll_carry -= amount
+            self._mouse.scroll(amount)  # head up -> page up
+
+    def _cursor_for(self, sample: Sample) -> tuple[int, int]:
+        raw = (wrap_degrees(sample.yaw - self._zero.yaw), sample.pitch - self._zero.pitch)
+        # smooth a lot when nearly still (less jitter), little when turning (less lag)
+        moved = max(abs(raw[0] - self._smooth[0]), abs(raw[1] - self._smooth[1]))
+        a = min(0.85, 0.2 + moved * 0.2)
+        self._smooth = tuple(s + a * (r - s) for s, r in zip(self._smooth, raw))
+        self._held = tuple(h if abs(s - h) <= 0.25 else s - (0.25 if s > h else -0.25)
+                           for h, s in zip(self._held, self._smooth))
+        c = self.cal
+        left, top, right, bottom = self._bounds
+        x = axis_position(self._held[0], c.left, left, c.right, right, c.cx, c.sensitivity)
+        y = axis_position(self._held[1], c.top, top, c.bottom, self._mapper_cfg.screen_h - 1,
+                          c.cy, c.sensitivity)
+        return (round(max(left, min(right, x))), round(max(top, min(bottom, y))))
+
+    def _handle_sample(self, sample: Sample) -> None:
+        self._last_sample = sample
+        if self._center_roll is None:
+            self._center_roll = sample.roll
+        if self._zero is None:
+            self._zero = sample
+        if self._step is not None:
+            return  # calibrating: the cursor is the target, don't move it
+        if self.scrolling:
+            self._scroll_sample(sample)
+            return
+        target = self._cursor_for(sample)
+        if self.paused:
+            return
+        if target != self._mouse.position():
+            self._mouse.move(*target)
+        self._remember_cursor()
+        if self._clicks_enabled:
+            self._head_gesture_click(sample, target)

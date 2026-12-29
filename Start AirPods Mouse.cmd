@@ -8,7 +8,7 @@ if defined PCIP (
 ) else (
   echo Starting AirPods Mouse. In the iPad app use this PC's IP address ^(see ipconfig^), port 5005.
 )
-echo F2 = head clicks   F4 = scroll mode   F6/F7 = slower/faster   F8 = pause/resume   F9 = cursor to middle   Close this window to stop.
+echo F3 = calibrate   F4 = scroll mode   F6/F7 = slower/faster   F8 = pause/resume   F9 = cursor to middle   Close this window to stop.
 echo.
 python receiver.py %*
 echo.

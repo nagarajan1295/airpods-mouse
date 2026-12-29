@@ -9,6 +9,7 @@ import sys
 from head_mapper import LEFT
 
 VK_F2 = 0x71
+VK_F3 = 0x72
 VK_F4 = 0x73
 VK_F6 = 0x75
 VK_F7 = 0x76

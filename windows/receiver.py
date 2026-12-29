@@ -45,7 +45,7 @@ from head_mapper import (
     step_mapper,
     step_relative,
 )
-from mouse_win import VK_F2, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
+from mouse_win import VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
 from protocol import MAX_PACKET_BYTES, Command, ProtocolError, parse_packet
 
 DEFAULT_PORT = 5005
@@ -77,6 +77,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--still", type=float, default=4.0,
                    help="head speed in deg/s needed to start moving; raise it if the "
                         "cursor still creeps, lower it for finer control (default 4)")
+    p.add_argument("--relative", action="store_true",
+                   help="old mouse-like mode: head speed moves the cursor")
+    p.add_argument("--scroll-deadzone", type=float, default=2.5,
+                   help="degrees of tilt ignored in scroll mode (default 2.5)")
     p.add_argument("--absolute", action="store_true",
                    help="head angle sets cursor position (needs recentering) "
                         "instead of moving like a mouse")
@@ -326,7 +330,9 @@ class Receiver:
 
 def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
     for vk in hotkeys.pressed():
-        if vk == VK_F2:
+        if vk == VK_F3 and hasattr(receiver, "calibrate_step"):
+            receiver.calibrate_step()
+        elif vk == VK_F2:
             receiver.toggle_head_clicks()
         elif vk == VK_F4:
             receiver.toggle_scroll()
@@ -342,7 +348,7 @@ def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
 
 def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         seconds: float | None) -> None:
-    hotkeys = HotkeyWatcher([VK_F2, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9])
+    hotkeys = HotkeyWatcher([VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9])
     locked_ip = allow
     deadline = time.monotonic() + seconds if seconds else None
 
@@ -397,6 +403,11 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", exc)
         return 1
     receiver = build_receiver(args, mouse)
+    desk_mode = not (args.relative or args.absolute)
+    if desk_mode:
+        from desk import DeskReceiver  # imported here: desk builds on this module
+        receiver = DeskReceiver(mouse, receiver._mapper_cfg, GestureConfig(), args.head_clicks,
+                                args.debug, None, scroll_dead_zone=args.scroll_deadzone)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -409,6 +420,7 @@ def main(argv: list[str] | None = None) -> int:
     ips = ", ".join(local_ips()) or "unknown (run ipconfig)"
     log.info("Listening on UDP port %d. This PC's addresses: %s", args.port, ips)
     log.info("Mode: %s. F2 = head clicks, F4 = scroll mode, F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
+             "calibrated (F3 = calibrate)" if desk_mode else
              "absolute" if args.absolute else "mouse-like")
 
     try:

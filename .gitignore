@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 # local saved speed (F6/F7)
 windows/airpods_mouse_settings.json
+windows/desk_calibration.json
 # Xcode
 xcuserdata/
 DerivedData/
