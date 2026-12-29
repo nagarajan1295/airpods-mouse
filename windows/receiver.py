@@ -45,7 +45,7 @@ from head_mapper import (
     step_mapper,
     step_relative,
 )
-from mouse_win import VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
+from mouse_win import VK_F2, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
 from protocol import MAX_PACKET_BYTES, Command, ProtocolError, parse_packet
 
 DEFAULT_PORT = 5005
@@ -169,6 +169,15 @@ class Receiver:
         self._last_debug_t = float("-inf")
         self.paused = False
         self.scrolling = False
+        self.scroll_speed = 1.0
+
+    def toggle_head_clicks(self) -> None:
+        self._clicks_enabled = not self._clicks_enabled
+        self._gestures = GestureState()
+        if self._last_sample is not None:
+            self._center_roll = self._last_sample.roll  # tilt is measured from here
+        log.info("Head gesture clicks %s (F2): nod = left, tilt = right",
+                 "on" if self._clicks_enabled else "off")
 
     def toggle_scroll(self) -> None:
         self.scrolling = not self.scrolling
@@ -194,7 +203,14 @@ class Receiver:
         log.info("Recentered")
 
     def adjust_speed(self, factor: float) -> float | None:
-        """F6/F7: scale cursor speed (mouse-like mode only). Returns the new speed."""
+        """F6/F7: scale cursor speed, or scroll speed while in scroll mode.
+
+        Returns the new cursor speed, or None if the cursor speed didn't change.
+        """
+        if self.scrolling:
+            self.scroll_speed = min(8.0, max(0.1, self.scroll_speed * factor))
+            log.info("Scroll speed %.2fx (F6 slower, F7 faster)", self.scroll_speed)
+            return None
         if self._relative_cfg is None:
             return None
         speed = min(SPEED_MAX, max(SPEED_MIN, self._relative_cfg.px_per_degree * factor))
@@ -271,7 +287,7 @@ class Receiver:
     def _scroll_sample(self, sample: Sample) -> None:
         self._relative, (_, dy) = step_relative(self._relative, sample, self._relative_cfg)
         if dy and not self.paused:
-            self._mouse.scroll(-dy)  # head down -> page down
+            self._mouse.scroll(round(-dy * self.scroll_speed))  # head down -> page down
 
     def _handle_sample(self, sample: Sample) -> None:
         self._last_sample = sample
@@ -310,7 +326,9 @@ class Receiver:
 
 def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
     for vk in hotkeys.pressed():
-        if vk == VK_F4:
+        if vk == VK_F2:
+            receiver.toggle_head_clicks()
+        elif vk == VK_F4:
             receiver.toggle_scroll()
         elif vk == VK_F8:
             receiver.set_paused(not receiver.paused)
@@ -324,7 +342,7 @@ def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
 
 def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         seconds: float | None) -> None:
-    hotkeys = HotkeyWatcher([VK_F4, VK_F6, VK_F7, VK_F8, VK_F9])
+    hotkeys = HotkeyWatcher([VK_F2, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9])
     locked_ip = allow
     deadline = time.monotonic() + seconds if seconds else None
 
@@ -390,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ips = ", ".join(local_ips()) or "unknown (run ipconfig)"
     log.info("Listening on UDP port %d. This PC's addresses: %s", args.port, ips)
-    log.info("Mode: %s. F4 = scroll mode, F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
+    log.info("Mode: %s. F2 = head clicks, F4 = scroll mode, F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
              "absolute" if args.absolute else "mouse-like")
 
     try:
