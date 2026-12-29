@@ -79,6 +79,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         "cursor still creeps, lower it for finer control (default 4)")
     p.add_argument("--relative", action="store_true",
                    help="old mouse-like mode: head speed moves the cursor")
+    p.add_argument("--swap-tilt", action="store_true",
+                   help="right shoulder flick = left click, left = right")
     p.add_argument("--scroll-deadzone", type=float, default=2.5,
                    help="degrees of tilt ignored in scroll mode (default 2.5)")
     p.add_argument("--absolute", action="store_true",
@@ -407,7 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     if desk_mode:
         from desk import DeskReceiver  # imported here: desk builds on this module
         receiver = DeskReceiver(mouse, receiver._mapper_cfg, GestureConfig(), args.head_clicks,
-                                args.debug, None, scroll_dead_zone=args.scroll_deadzone)
+                                args.debug, None, scroll_dead_zone=args.scroll_deadzone,
+                                swap_tilt=args.swap_tilt)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -419,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ips = ", ".join(local_ips()) or "unknown (run ipconfig)"
     log.info("Listening on UDP port %d. This PC's addresses: %s", args.port, ips)
-    log.info("Mode: %s. F2 = head clicks, F4 = scroll mode, F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
+    log.info("Mode: %s. F2 = scroll style (calibrated mode), F4 = scroll mode, F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
              "calibrated (F3 = calibrate)" if desk_mode else
              "absolute" if args.absolute else "mouse-like")
 

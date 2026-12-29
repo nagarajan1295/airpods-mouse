@@ -15,7 +15,7 @@ import logging
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from head_mapper import GestureState, RelativeConfig, Sample, wrap_degrees
+from head_mapper import LEFT, RIGHT, GestureState, RelativeConfig, RelativeState, Sample, wrap_degrees
 from receiver import Receiver
 
 log = logging.getLogger("airpods-mouse")
@@ -39,6 +39,52 @@ class Calibration:
     bottom: float
     sensitivity: float = 1.0  # above 1 = less head movement needed
     scroll_speed: float = 1.0
+    scroll_style: str = "tilt"  # "tilt": keeps scrolling; "follow": moves as the head moves
+
+
+class ShoulderFlick:
+    """A quick dip toward a shoulder and back is a click; slow tilts are ignored.
+
+    Roll is positive toward the right shoulder. It is measured from a resting
+    angle that slowly follows how the head is actually being held.
+    """
+
+    START, REACH, END = 6.0, 14.0, 6.0  # degrees from rest
+    SPEED = 40.0  # deg/s needed to count as the start of a flick
+    WINDOW = 0.8  # seconds to get there and back
+
+    def __init__(self) -> None:
+        self.rest: float | None = None
+        self.last: Sample | None = None
+        self.start: float | None = None  # set while a flick is in progress
+        self.peak = 0.0
+        self.armed = True
+
+    def step(self, s: Sample) -> str | None:
+        """Returns LEFT or RIGHT when a flick completes."""
+        last, self.last = self.last, s
+        if self.rest is None or last is None or not 0.0 < s.t - last.t <= 0.3:
+            self.rest = s.roll if self.rest is None else self.rest
+            self.start = None
+            return None
+        off = s.roll - self.rest
+        if self.start is None:
+            fast = abs(s.roll - last.roll) / (s.t - last.t) >= self.SPEED
+            if self.armed and fast and abs(off) >= self.START:
+                self.start, self.peak = s.t, off
+            else:
+                self.rest += 0.03 * off
+                self.armed = self.armed or abs(off) < self.END
+            return None
+        if off * self.peak > 0 and abs(off) > abs(self.peak):
+            self.peak = off
+        if abs(off) < self.END:
+            self.start = None
+            if abs(self.peak) >= self.REACH:
+                return RIGHT if self.peak > 0 else LEFT
+        elif s.t - self.start > self.WINDOW:
+            self.start, self.armed = None, False  # held too long: not a flick
+        return None
 
 
 def default_calibration(screen: tuple[int, int]) -> Calibration:
@@ -58,7 +104,7 @@ def axis_position(angle: float, a_angle: float, a_px: int, b_angle: float, b_px:
 
 
 class DeskReceiver(Receiver):
-    def __init__(self, *args, scroll_dead_zone: float = 2.5,
+    def __init__(self, *args, scroll_dead_zone: float = 2.5, swap_tilt: bool = False,
                  path: Path | None = CALIBRATION_FILE) -> None:
         super().__init__(*args)
         # A relative config keeps the base class from auto-recentering on resume.
@@ -76,6 +122,11 @@ class DeskReceiver(Receiver):
         self._step: int | None = None  # calibration step in progress
         self._new: dict[str, float] = {}
         self._new_centre = (0, 0)
+        self._flick = ShoulderFlick()
+        self._swap_tilt = swap_tilt
+        self._settle_until = 0.0
+        self._recent: list[tuple[float, tuple[int, int]]] = []  # for undoing flick drift
+        self._frozen: tuple[int, int] | None = None
 
     # ----- saved calibration -----
 
@@ -118,6 +169,21 @@ class DeskReceiver(Receiver):
             self._scroll_zero = self._last_sample.pitch  # level = however you look now
         self._scroll_carry = 0.0
         self._scroll_t = None
+
+    def toggle_head_clicks(self) -> None:
+        """F2 in this mode: switch between the two ways of scrolling."""
+        self.cal.scroll_style = "follow" if self.cal.scroll_style == "tilt" else "tilt"
+        self._relative = RelativeState()
+        self._scroll_t = None
+        self._scroll_carry = 0.0
+        self._save()
+        log.info("Scroll style: %s", "tilt and hold" if self.cal.scroll_style == "tilt"
+                 else "follow head movement (original)")
+
+    def _handle_command(self, name: str) -> None:
+        if name == "recenter":
+            log.info("The phone app asked to recenter")
+        super()._handle_command(name)
 
     def adjust_speed(self, factor: float) -> None:
         """F6/F7: scroll speed in scroll mode, otherwise cursor sensitivity."""
@@ -183,6 +249,10 @@ class DeskReceiver(Receiver):
     # ----- head samples -----
 
     def _scroll_sample(self, sample: Sample) -> None:
+        if self.cal.scroll_style == "follow":
+            self.scroll_speed = self.cal.scroll_speed
+            super()._scroll_sample(sample)
+            return
         last, self._scroll_t = self._scroll_t, sample.t
         if last is None or not 0.0 < sample.t - last <= 0.3 or self.paused:
             return
@@ -221,6 +291,29 @@ class DeskReceiver(Receiver):
             self._zero = sample
         if self._step is not None:
             return  # calibrating: the cursor is the target, don't move it
+        button = self._flick.step(sample)
+        if self._flick.start is not None:
+            if self._frozen is None:
+                # go back to where the cursor was just before the head started to dip
+                before = [p for t, p in self._recent if sample.t - t >= 0.2]
+                self._frozen = before[-1] if before else self._mouse.position()
+                if not self.scrolling and not self.paused:
+                    self._mouse.move(*self._frozen)
+            return
+        if self._frozen is not None:
+            where, self._frozen = self._frozen, None
+            self._settle_until = sample.t + 0.25
+            self._scroll_t = None
+            self._relative = RelativeState()
+            if button is not None and not self.paused:
+                if self._swap_tilt:
+                    button = LEFT if button == RIGHT else RIGHT
+                if not self.scrolling:
+                    self._mouse.move(*where)
+                self._mouse.click(button)
+                log.info("%s click (shoulder flick)", button)
+        if sample.t < self._settle_until:
+            return
         if self.scrolling:
             self._scroll_sample(sample)
             return
@@ -230,5 +323,7 @@ class DeskReceiver(Receiver):
         if target != self._mouse.position():
             self._mouse.move(*target)
         self._remember_cursor()
+        self._recent = [(t, p) for t, p in self._recent if sample.t - t < 1.0]
+        self._recent.append((sample.t, target))
         if self._clicks_enabled:
             self._head_gesture_click(sample, target)

@@ -107,3 +107,53 @@ def test_scroll_runs_while_tilted_and_stops_when_level():
     head.mouse.wheel.clear()
     head.look(pitch=-6)
     assert head.mouse.wheel == []
+
+
+def flick(head, roll, ramp=4, hold=2):
+    path = [roll * i / ramp for i in range(1, ramp + 1)] + [roll] * hold
+    path += [roll * (ramp - i) / ramp for i in range(1, ramp + 1)]
+    for r in path + [0.0] * 10:
+        head.t += 0.04
+        head.rx.handle(Sample(head.t, 2.0 if r else 0.0, 0.0, r))
+
+
+def clicking():
+    head = calibrated()
+    head.mouse.clicks = []
+    head.mouse.click = head.mouse.clicks.append
+    head.look()
+    return head
+
+
+def test_quick_shoulder_flicks_click_without_moving():
+    head = clicking()
+    before = head.mouse.pos
+    flick(head, 22)
+    flick(head, -22)
+    assert head.mouse.clicks == ["right", "left"]
+    assert close(head.mouse.pos, before)
+
+
+def test_slow_held_or_small_tilts_do_not_click():
+    head = clicking()
+    flick(head, 22, ramp=30)  # slow
+    head.look(seconds=2)
+    flick(head, 22, hold=40)  # held
+    head.look(seconds=3)
+    flick(head, 9)  # small
+    assert head.mouse.clicks == []
+
+
+def test_follow_scroll_style_stops_when_head_stops():
+    head = Head()
+    head.look()
+    head.rx.toggle_head_clicks()
+    head.rx.toggle_scroll()
+    head.look()
+    for i in range(1, 15):
+        head.look(pitch=i, seconds=0.04)
+    assert sum(head.mouse.wheel) > 0
+    head.look(pitch=14)
+    head.mouse.wheel.clear()
+    head.look(pitch=14)
+    assert head.mouse.wheel == []
