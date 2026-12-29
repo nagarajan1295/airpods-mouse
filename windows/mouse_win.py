@@ -8,6 +8,7 @@ import sys
 
 from head_mapper import LEFT
 
+VK_F4 = 0x73
 VK_F6 = 0x75
 VK_F7 = 0x76
 VK_F8 = 0x77
@@ -55,6 +56,10 @@ class WindowsMouse:
     def move(self, x: int, y: int) -> None:
         self._u.SetCursorPos(int(x), int(y))
 
+    def scroll(self, amount: int) -> None:
+        """Turn the mouse wheel; 120 is one notch, positive scrolls up."""
+        self._u.mouse_event(0x0800, 0, 0, int(amount), 0)  # MOUSEEVENTF_WHEEL
+
     def click(self, button: str) -> None:
         down, up = (_LEFTDOWN, _LEFTUP) if button == LEFT else (_RIGHTDOWN, _RIGHTUP)
         self._u.mouse_event(down, 0, 0, 0, 0)
@@ -81,6 +86,9 @@ class PrintMouse:
         if (x, y) != self._last:
             self._last = (x, y)
             print(f"move  {x:5d} {y:5d}")
+
+    def scroll(self, amount: int) -> None:
+        print(f"scroll {amount}")
 
     def click(self, button: str) -> None:
         print(f"CLICK {button}")

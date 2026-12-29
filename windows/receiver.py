@@ -45,7 +45,7 @@ from head_mapper import (
     step_mapper,
     step_relative,
 )
-from mouse_win import VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
+from mouse_win import VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
 from protocol import MAX_PACKET_BYTES, Command, ProtocolError, parse_packet
 
 DEFAULT_PORT = 5005
@@ -168,6 +168,13 @@ class Receiver:
         self._recenter_at: float | None = None
         self._last_debug_t = float("-inf")
         self.paused = False
+        self.scrolling = False
+
+    def toggle_scroll(self) -> None:
+        self.scrolling = not self.scrolling
+        self._relative = RelativeState()
+        self._gestures = GestureState()
+        log.info("Scroll mode %s (F4)", "on" if self.scrolling else "off")
 
     def handle(self, message: Sample | Command) -> None:
         if isinstance(message, Command):
@@ -261,8 +268,16 @@ class Receiver:
         self._mapper, cursor = step_mapper(self._mapper, sample, self._mapper_cfg)
         return cursor
 
+    def _scroll_sample(self, sample: Sample) -> None:
+        self._relative, (_, dy) = step_relative(self._relative, sample, self._relative_cfg)
+        if dy and not self.paused:
+            self._mouse.scroll(-dy)  # head down -> page down
+
     def _handle_sample(self, sample: Sample) -> None:
         self._last_sample = sample
+        if self.scrolling and self._relative_cfg is not None:
+            self._scroll_sample(sample)
+            return
         if self._center_roll is None:
             self._center_roll = sample.roll
         if self._relative_cfg is not None:
@@ -295,7 +310,9 @@ class Receiver:
 
 def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
     for vk in hotkeys.pressed():
-        if vk == VK_F8:
+        if vk == VK_F4:
+            receiver.toggle_scroll()
+        elif vk == VK_F8:
             receiver.set_paused(not receiver.paused)
         elif vk == VK_F9:
             receiver.recenter()
@@ -307,7 +324,7 @@ def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
 
 def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         seconds: float | None) -> None:
-    hotkeys = HotkeyWatcher([VK_F6, VK_F7, VK_F8, VK_F9])
+    hotkeys = HotkeyWatcher([VK_F4, VK_F6, VK_F7, VK_F8, VK_F9])
     locked_ip = allow
     deadline = time.monotonic() + seconds if seconds else None
 
@@ -373,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ips = ", ".join(local_ips()) or "unknown (run ipconfig)"
     log.info("Listening on UDP port %d. This PC's addresses: %s", args.port, ips)
-    log.info("Mode: %s. F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
+    log.info("Mode: %s. F4 = scroll mode, F6/F7 = slower/faster, F8 = pause, F9 = cursor to middle, Ctrl+C = quit.",
              "absolute" if args.absolute else "mouse-like")
 
     try:
