@@ -20,6 +20,7 @@ COMMANDS = frozenset({
     "recenter", "pause", "resume",
     "left_click", "right_click", "double_click",  # AirPods stem presses / app buttons
     "toggle_scroll", "calibrate",  # app buttons
+    "faster", "slower", "wider", "narrower",  # AirPods swipes
 })
 SETTINGS = frozenset({"sensitivity", "scroll_speed", "buffer"})  # app sliders
 

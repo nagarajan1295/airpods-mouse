@@ -275,3 +275,16 @@ def test_phone_buttons_and_sliders():
     head.rx.handle(parse_packet(b'{"set":"buffer","value":8}'))
     assert head.rx.scrolling and head.rx.cal.scroll_speed == 10.0
     assert head.rx.cal.scroll_buffer == 8
+
+
+def test_swipes_change_the_setting_for_the_current_mode():
+    from protocol import parse_packet
+
+    head = Head()
+    head.look()
+    head.rx.handle(parse_packet(b'{"cmd":"faster"}'))
+    assert head.rx.cal.sensitivity == 1.25 and head.rx.cal.scroll_speed == 1.0
+    head.rx.handle(parse_packet(b'{"cmd":"toggle_scroll"}'))
+    head.rx.handle(parse_packet(b'{"cmd":"slower"}'))
+    head.rx.handle(parse_packet(b'{"cmd":"wider"}'))
+    assert head.rx.cal.scroll_speed == 0.8 and head.rx.cal.scroll_buffer == 6

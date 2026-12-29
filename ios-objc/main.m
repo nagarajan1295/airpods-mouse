@@ -9,6 +9,21 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+// What a press or tap can do, and what each one does until changed.
+static NSArray<NSString *> *ActionIds(void) {
+    return @[ @"left_click", @"right_click", @"double_click", @"toggle_scroll", @"recenter", @"pause", @"none" ];
+}
+static NSArray<NSString *> *ActionNames(void) {
+    return @[ @"Left click", @"Right click", @"Double-click", @"Mouse / scroll mode", @"Recenter", @"Pause", @"Nothing" ];
+}
+static NSArray<NSString *> *GestureKeys(void) { return @[ @"press1", @"press2", @"press3", @"tap2", @"tap3" ]; }
+static NSArray<NSString *> *GestureNames(void) {
+    return @[ @"Press once", @"Press twice", @"Press three times", @"Double tap", @"Triple tap" ];
+}
+static NSArray<NSString *> *GestureDefaults(void) {
+    return @[ @"left_click", @"right_click", @"toggle_scroll", @"double_click", @"toggle_scroll" ];
+}
+
 @interface MouseController : UIViewController <CMHeadphoneMotionManagerDelegate>
 @end
 
@@ -35,6 +50,15 @@
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
     BOOL _scrolling, _calibrating;
+    UIButton *_gestureButtons[5];
+    UISwitch *_swipeSwitch, *_bufferSwitch, *_tapSwitch;
+    UISlider *_tapSlider;
+    UILabel *_tapLabel;
+    MPVolumeView *_volumeView;
+    float _volumeBefore, _lastVolume;
+    BOOL _watchingVolume, _resettingVolume;
+    NSTimeInterval _lastSwipe, _lastTapTime;
+    int _taps;
     UIButton *_startButton, *_recenterButton, *_pauseButton, *_leftButton, *_rightButton;
     UILabel *_status, *_headphones, *_angles, *_lastClick;
 }
@@ -116,9 +140,11 @@
     _status = [self label:@"Idle"];
     _angles = [self label:@"Yaw —   Pitch —   Roll —"];
     _lastClick = [self label:@"Last click: none yet"];
-    UILabel *help = [self label:@"Turn → move cursor (hold still = cursor stays)\n"
-                                 "Press AirPods stem once → left click\n"
-                                 "Press twice → right click\nPress three times → double-click\n"
+    UIStackView *options = [self buildOptions];
+    UILabel *help = [self label:@"Turn your head to move the cursor.\n"
+                                 "A quick dip toward a shoulder clicks that side.\n"
+                                 "Press or swipe an AirPod stem for the actions above.\n"
+                                 "iOS doesn't say which AirPod you touched.\n"
                                  "You can leave the app once it is streaming, but don't play music or video."];
     help.textColor = UIColor.secondaryLabelColor;
     help.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCallout];
@@ -126,7 +152,7 @@
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         title, heading, _list, _addButton, autoRow, _startButton, _recenterButton, _scrollButton, _calibrateButton,
         _pauseButton, clicks, _controls,
-        _headphones, _status, _angles, _lastClick, help
+        _headphones, _status, _angles, _lastClick, options, help
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 12;
@@ -151,6 +177,190 @@
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
     ]];
     [self refresh];
+}
+
+#pragma mark - Gesture options
+
+- (UIStackView *)row:(NSString *)title with:(UIView *)control {
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[ [self label:title], control ]];
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    return row;
+}
+
+- (UISwitch *)toggle:(NSString *)key fallback:(BOOL)fallback {
+    UISwitch *toggle = [UISwitch new];
+    NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    toggle.on = saved ? saved.boolValue : fallback;
+    [toggle addTarget:self action:@selector(optionsChanged) forControlEvents:UIControlEventValueChanged];
+    return toggle;
+}
+
+- (NSString *)actionFor:(NSUInteger)gesture {
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:GestureKeys()[gesture]];
+    return [ActionIds() containsObject:saved] ? saved : GestureDefaults()[gesture];
+}
+
+- (UIStackView *)buildOptions {
+    UIStackView *options = [UIStackView new];
+    options.axis = UILayoutConstraintAxisVertical;
+    options.spacing = 10;
+    UILabel *heading = [self label:@"Presses and taps (tap a row to change it)"];
+    heading.textColor = UIColor.secondaryLabelColor;
+    [options addArrangedSubview:heading];
+    for (int i = 0; i < 5; i++) {
+        _gestureButtons[i] = [self button:@"" action:@selector(chooseAction:)];
+        _gestureButtons[i].tag = i;
+        _gestureButtons[i].titleLabel.font = [UIFont systemFontOfSize:17];
+        [options addArrangedSubview:_gestureButtons[i]];
+    }
+    [self showActions];
+    _swipeSwitch = [self toggle:@"swipe" fallback:YES];
+    _bufferSwitch = [self toggle:@"swipeBuffer" fallback:NO];
+    _tapSwitch = [self toggle:@"tap" fallback:NO];
+    [options addArrangedSubview:[self row:@"Swipe changes speed (also the volume buttons)" with:_swipeSwitch]];
+    [options addArrangedSubview:[self row:@"In scroll mode, swipe changes the buffer instead" with:_bufferSwitch]];
+    [options addArrangedSubview:[self row:@"Double/triple tap an AirPod (experimental)" with:_tapSwitch]];
+    _tapSlider = [UISlider new];
+    _tapSlider.minimumValue = 0.1;
+    _tapSlider.maximumValue = 1.5;
+    float saved = [NSUserDefaults.standardUserDefaults floatForKey:@"tapStrength"];
+    _tapSlider.value = saved > 0 ? saved : 0.4;
+    [_tapSlider addTarget:self action:@selector(optionsChanged) forControlEvents:UIControlEventValueChanged];
+    _tapLabel = [self label:@""];
+    [options addArrangedSubview:_tapLabel];
+    [options addArrangedSubview:_tapSlider];
+    [self optionsChanged];
+    return options;
+}
+
+- (void)showActions {
+    for (int i = 0; i < 5; i++) {
+        NSString *name = ActionNames()[[ActionIds() indexOfObject:[self actionFor:i]]];
+        [_gestureButtons[i] setTitle:[NSString stringWithFormat:@"%@:  %@", GestureNames()[i], name]
+                            forState:UIControlStateNormal];
+    }
+}
+
+- (void)chooseAction:(UIButton *)row {
+    NSUInteger gesture = row.tag;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:GestureNames()[gesture] message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak MouseController *weakSelf = self;
+    for (NSUInteger i = 0; i < ActionIds().count; i++)
+        [alert addAction:[UIAlertAction actionWithTitle:ActionNames()[i] style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            [NSUserDefaults.standardUserDefaults setObject:ActionIds()[i] forKey:GestureKeys()[gesture]];
+            [weakSelf showActions];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)optionsChanged {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setBool:_swipeSwitch.on forKey:@"swipe"];
+    [d setBool:_bufferSwitch.on forKey:@"swipeBuffer"];
+    [d setBool:_tapSwitch.on forKey:@"tap"];
+    [d setFloat:_tapSlider.value forKey:@"tapStrength"];
+    _tapLabel.text = [NSString stringWithFormat:@"Tap strength needed: %.2f g (lower = more sensitive)", _tapSlider.value];
+}
+
+- (void)perform:(NSUInteger)gesture {
+    NSString *action = [self actionFor:gesture];
+    if ([action isEqualToString:@"toggle_scroll"]) [self toggleScroll];
+    else if ([action isEqualToString:@"recenter"]) [self recenter];
+    else if ([action isEqualToString:@"pause"]) [self togglePause];
+    else {
+        if (![action isEqualToString:@"none"]) [self click:action];
+        return;  // clicks vibrate when the PC confirms them
+    }
+    [_feedback impactOccurred];
+}
+
+#pragma mark - Taps (read from the motion sensor)
+
+// A tap on the AirPod is a sharp jolt while the head is hardly turning. Two or
+// three of them close together count; a single one is too easy to set off.
+- (void)detectTap:(CMDeviceMotion *)data {
+    if (!_tapSwitch.on) { _taps = 0; return; }
+    CMAcceleration a = data.userAcceleration;
+    CMRotationRate r = data.rotationRate;
+    double jolt = sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    double turning = sqrt(r.x * r.x + r.y * r.y + r.z * r.z);
+    NSTimeInterval now = data.timestamp;
+    if (jolt >= _tapSlider.value && turning < 1.5) {
+        if (now - _lastTapTime > 0.12) {  // one tap can span two readings
+            if (now - _lastTapTime > 0.45) _taps = 0;
+            _taps++;
+            _lastTapTime = now;
+            _lastClick.text = [NSString stringWithFormat:@"Tap %d felt (%.2f g)", _taps, jolt];
+        }
+    } else if (_taps && now - _lastTapTime > 0.45) {
+        if (_taps == 2) [self perform:3];
+        else if (_taps == 3) [self perform:4];
+        _taps = 0;
+    }
+}
+
+#pragma mark - Swipes (they arrive as volume changes)
+
+- (void)startWatchingVolume {
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    _volumeBefore = session.outputVolume;
+    if (!_volumeView) {
+        _volumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-2000, -2000, 100, 40)];
+        [self.view addSubview:_volumeView];
+    }
+    [session addObserver:self forKeyPath:@"outputVolume" options:0 context:NULL];
+    _watchingVolume = YES;
+    _lastVolume = _volumeBefore;
+    [self resetVolume];
+}
+
+// Back to the middle, so there is always room to swipe in both directions.
+- (void)setVolume:(float)volume {
+    for (UIView *view in _volumeView.subviews)
+        if ([view isKindOfClass:UISlider.class]) {
+            [(UISlider *)view setValue:volume animated:NO];
+            [(UISlider *)view sendActionsForControlEvents:UIControlEventTouchUpInside];
+        }
+}
+
+- (void)resetVolume {
+    if (!_watchingVolume || !_swipeSwitch.on) return;
+    _resettingVolume = fabsf(_lastVolume - 0.5f) > 0.01f;
+    [self setVolume:0.5f];
+}
+
+- (void)stopWatchingVolume {
+    if (!_watchingVolume) return;
+    [AVAudioSession.sharedInstance removeObserver:self forKeyPath:@"outputVolume"];
+    _watchingVolume = NO;
+    [self setVolume:_volumeBefore];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self volumeChanged]; });
+}
+
+- (void)volumeChanged {
+    if (!_watchingVolume) return;
+    float volume = AVAudioSession.sharedInstance.outputVolume;
+    float change = volume - _lastVolume;
+    _lastVolume = volume;
+    if (_resettingVolume && fabsf(volume - 0.5f) < 0.03f) { _resettingVolume = NO; return; }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!_swipeSwitch.on || fabsf(change) < 0.01f || now - _lastSwipe < 0.15) return;
+    _lastSwipe = now;
+    BOOL buffer = _scrolling && _bufferSwitch.on;
+    NSString *command = change > 0 ? (buffer ? @"wider" : @"faster") : (buffer ? @"narrower" : @"slower");
+    [self send:@{@"cmd" : command}];
+    [self pingSoon];
+    __weak MouseController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 2 / 5), dispatch_get_main_queue(), ^{
+        [weakSelf resetVolume];
+    });
 }
 
 - (void)refresh {
@@ -478,6 +688,7 @@
     double deg = 180.0 / M_PI;
     _angles.text = [NSString stringWithFormat:@"Yaw %.1f°   Pitch %.1f°   Roll %.1f°",
                                               a.yaw * deg, a.pitch * deg, a.roll * deg];
+    [self detectTap:data];
 }
 
 - (void)headphoneMotionManagerDidConnect:(CMHeadphoneMotionManager *)manager {
@@ -513,13 +724,14 @@
     [_player play];
 
     MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
-    [self add:center.togglePlayPauseCommand name:@"left_click"];
-    [self add:center.playCommand name:@"left_click"];
-    [self add:center.pauseCommand name:@"left_click"];
-    [self add:center.nextTrackCommand name:@"right_click"];
-    [self add:center.previousTrackCommand name:@"double_click"];
+    [self add:center.togglePlayPauseCommand name:@"press1"];
+    [self add:center.playCommand name:@"press1"];
+    [self add:center.pauseCommand name:@"press1"];
+    [self add:center.nextTrackCommand name:@"press2"];
+    [self add:center.previousTrackCommand name:@"press3"];
     MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo =
         @{MPMediaItemPropertyTitle : @"AirPods Mouse", MPNowPlayingInfoPropertyPlaybackRate : @1.0};
+    [self startWatchingVolume];
     return YES;
 }
 
@@ -537,10 +749,11 @@
     // Some AirPods send both "play" and "toggle" for one press; ignore the echo.
     if (_lastPressDate && -_lastPressDate.timeIntervalSinceNow <= 0.25) return;
     _lastPressDate = [NSDate date];
-    [self click:name];
+    [self perform:[GestureKeys() indexOfObject:name]];
 }
 
 - (void)stopButtons {
+    [self stopWatchingVolume];
     for (NSArray *pair in _targets) [(MPRemoteCommand *)pair[0] removeTarget:pair[1]];
     [_targets removeAllObjects];
     [_player stop];

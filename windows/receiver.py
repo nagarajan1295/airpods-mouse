@@ -256,6 +256,12 @@ class Receiver:
                 self._recenter_pending = True  # give time to look at the PC
             else:
                 self.recenter()
+        elif name in ("faster", "slower"):
+            speed = self.adjust_speed(SPEED_STEP if name == "faster" else 1 / SPEED_STEP)
+            if speed is not None:
+                save_speed(speed)
+        elif name in ("wider", "narrower") and hasattr(self, "adjust_buffer"):
+            self.adjust_buffer(1.0 if name == "wider" else -1.0)
         elif name == "toggle_scroll":
             self.toggle_scroll()
         elif name == "calibrate" and hasattr(self, "calibrate_step"):
