@@ -172,3 +172,20 @@ def test_an_unfinished_calibration_never_leaves_the_cursor_stuck():
             head.look(seconds=31)
         assert head.rx._step is None
         assert head.look(20, 0) != stuck
+
+
+def test_recenter_while_scrolling_sets_only_the_scroll_level():
+    head = calibrated()
+    before = head.look(10, 3)
+    head.look()
+    head.rx.toggle_scroll()
+    head.look(pitch=8)
+    head.rx.recenter()
+    head.mouse.wheel.clear()
+    head.look(pitch=8)
+    assert head.mouse.wheel == []
+    head.look(pitch=16)
+    assert sum(head.mouse.wheel) > 0
+    head.look()
+    head.rx.toggle_scroll()
+    assert close(head.look(10, 3), before)

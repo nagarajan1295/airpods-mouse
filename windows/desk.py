@@ -162,6 +162,12 @@ class DeskReceiver(Receiver):
         if sample is None:
             return
         self._cancel_calibration()
+        if self.scrolling:
+            # only the scroll level changes; the cursor alignment is left alone
+            self._scroll_zero = sample.pitch
+            self._scroll_carry = 0.0
+            log.info("Scroll level set: no scrolling while you hold your head like this")
+            return
         self._zero = sample
         self._center_roll = sample.roll
         self._smooth = self._held = (0.0, 0.0)
