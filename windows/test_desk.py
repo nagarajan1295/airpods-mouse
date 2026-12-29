@@ -91,6 +91,7 @@ def test_wrong_direction_is_rejected():
 
 def test_scroll_runs_while_tilted_and_stops_when_level():
     head = Head()
+    head.rx.cal.scroll_buffer = 2.5
     head.look(pitch=-6)
     head.rx.toggle_scroll()  # level is wherever the head is now
     head.look(pitch=-5)
@@ -211,3 +212,20 @@ def test_scroll_level_set_with_f9_is_saved_and_reused(tmp_path):
     again.mouse.wheel.clear()
     again.look(pitch=7)
     assert again.mouse.wheel == []
+
+
+def test_quick_glances_do_not_scroll_and_the_buffer_can_be_widened():
+    head = Head()
+    head.look()
+    head.rx.toggle_scroll()
+    head.look(pitch=4)  # inside the buffer
+    head.look(pitch=12, seconds=0.3)  # a glance
+    head.look()
+    assert head.mouse.wheel == []
+    head.look(pitch=8)
+    assert sum(head.mouse.wheel) > 0
+    for _ in range(5):
+        head.rx.adjust_buffer(1.0)
+    head.mouse.wheel.clear()
+    head.look(pitch=8)
+    assert head.mouse.wheel == []

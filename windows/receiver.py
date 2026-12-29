@@ -45,7 +45,7 @@ from head_mapper import (
     step_mapper,
     step_relative,
 )
-from mouse_win import VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse
+from mouse_win import VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse, shift_held
 from protocol import MAX_PACKET_BYTES, Command, ProtocolError, parse_packet
 
 DEFAULT_PORT = 5005
@@ -81,8 +81,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="old mouse-like mode: head speed moves the cursor")
     p.add_argument("--swap-tilt", action="store_true",
                    help="right shoulder flick = left click, left = right")
-    p.add_argument("--scroll-deadzone", type=float, default=2.5,
-                   help="degrees of tilt ignored in scroll mode (default 2.5)")
+    p.add_argument("--scroll-deadzone", type=float,
+                   help="degrees of tilt ignored in scroll mode (default: saved, else 5)")
     p.add_argument("--absolute", action="store_true",
                    help="head angle sets cursor position (needs recentering) "
                         "instead of moving like a mouse")
@@ -342,6 +342,9 @@ def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
             receiver.set_paused(not receiver.paused)
         elif vk == VK_F9:
             receiver.recenter()
+        elif (vk in (VK_F6, VK_F7) and shift_held() and receiver.scrolling
+              and hasattr(receiver, "adjust_buffer")):
+            receiver.adjust_buffer(1.0 if vk == VK_F7 else -1.0)
         elif vk in (VK_F6, VK_F7):
             speed = receiver.adjust_speed(SPEED_STEP if vk == VK_F7 else 1 / SPEED_STEP)
             if speed is not None:

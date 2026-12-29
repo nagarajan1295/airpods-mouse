@@ -96,6 +96,10 @@ class PrintMouse:
         print(f"CLICK {button}")
 
 
+def shift_held() -> bool:
+    return sys.platform == "win32" and bool(_user32().GetAsyncKeyState(0x10) & _KEY_DOWN_BIT)
+
+
 class HotkeyWatcher:
     """Reports a key once per press (edge-triggered), polling GetAsyncKeyState."""
 

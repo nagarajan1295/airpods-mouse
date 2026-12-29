@@ -25,6 +25,7 @@ EDGE = 10  # pixels in from the desktop edge for calibration targets
 MIN_ANGLE = 4.0  # a calibration point closer than this to centre is a mistake
 SCROLL_GAIN = 60.0  # wheel units per second, per degree past the dead zone (120 = 1 notch)
 SCROLL_MAX = 3000.0
+SCROLL_DELAY = 0.35  # seconds outside the buffer before scrolling starts
 STEPS = ("left", "right", "top", "bottom")
 
 
@@ -41,6 +42,7 @@ class Calibration:
     scroll_speed: float = 1.0
     scroll_style: str = "tilt"  # "tilt": keeps scrolling; "follow": moves as the head moves
     scroll_level: float | None = None  # head pitch that means "don't scroll", set by F9
+    scroll_buffer: float = 5.0  # degrees either side of level with no scrolling (Shift+F6/F7)
 
 
 class ShoulderFlick:
@@ -105,15 +107,17 @@ def axis_position(angle: float, a_angle: float, a_px: int, b_angle: float, b_px:
 
 
 class DeskReceiver(Receiver):
-    def __init__(self, *args, scroll_dead_zone: float = 2.5, swap_tilt: bool = False,
+    def __init__(self, *args, scroll_dead_zone: float | None = None, swap_tilt: bool = False,
                  path: Path | None = CALIBRATION_FILE) -> None:
         super().__init__(*args)
         # A relative config keeps the base class from auto-recentering on resume.
         self._relative_cfg = self._relative_cfg or RelativeConfig()
         self._path = path
-        self._scroll_dead_zone = scroll_dead_zone
         screen = (self._mapper_cfg.screen_w, self._mapper_cfg.screen_h)
         self.cal = self._load() or default_calibration(screen)
+        if scroll_dead_zone is not None:
+            self.cal.scroll_buffer = scroll_dead_zone
+        self._past: tuple[bool, float] | None = None  # (upwards, since when)
         self._zero: Sample | None = None  # head pose that means "centre"
         self._scroll_zero = 0.0
         self._scroll_carry = 0.0
@@ -214,6 +218,12 @@ class DeskReceiver(Receiver):
             log.info("Cursor sensitivity %.2fx", self.cal.sensitivity)
         self._save()
 
+    def adjust_buffer(self, degrees: float) -> None:
+        """Shift+F6/F7: narrow or widen the no-scroll zone."""
+        self.cal.scroll_buffer = min(20.0, max(1.0, self.cal.scroll_buffer + degrees))
+        log.info("Scroll buffer %.0f degrees each way", self.cal.scroll_buffer)
+        self._save()
+
     # ----- calibration -----
 
     def _target(self, step: str) -> tuple[int, int]:
@@ -277,10 +287,15 @@ class DeskReceiver(Receiver):
         if last is None or not 0.0 < sample.t - last <= 0.3 or self.paused:
             return
         tilt = sample.pitch - self._scroll_zero
-        past = abs(tilt) - self._scroll_dead_zone
+        past = abs(tilt) - self.cal.scroll_buffer
         if past <= 0:
             self._scroll_carry = 0.0
+            self._past = None
             return
+        if self._past is None or self._past[0] != (tilt > 0):
+            self._past = (tilt > 0, sample.t)
+        if sample.t - self._past[1] < SCROLL_DELAY:
+            return  # a quick glance, so far
         rate = min(SCROLL_MAX, past * SCROLL_GAIN * self.cal.scroll_speed)
         self._scroll_carry += (rate if tilt > 0 else -rate) * (sample.t - last)
         amount = int(self._scroll_carry)
