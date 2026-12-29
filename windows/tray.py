@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 LOG = HERE / "receiver.log"
+PAIRED = HERE / "paired_phone.json"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AirPodsMouse"
 COLOURS = {"waiting": "gray", "connected": "limegreen", "scroll": "dodgerblue",
@@ -40,6 +41,7 @@ class Tray:
                              enabled=False),
             pystray.MenuItem("Start with Windows", self.toggle_autostart,
                              checked=lambda _: self.autostart_on()),
+            pystray.MenuItem("Forget paired phone", lambda: PAIRED.unlink(missing_ok=True)),
             pystray.MenuItem("Open log", lambda: os.startfile(LOG)),
             pystray.MenuItem("Restart receiver", self.restart),
             pystray.MenuItem("Quit", self.quit),
@@ -47,11 +49,12 @@ class Tray:
 
     @staticmethod
     def picture(state: str) -> Image.Image:
-        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(image)
-        draw.ellipse((4, 4, 60, 60), fill=COLOURS[state])
-        draw.polygon([(22, 14), (22, 48), (31, 40), (37, 52), (44, 49), (38, 37), (49, 36)],
-                     fill="white")
+        """The app icon with a coloured status dot in the corner."""
+        with Image.open(HERE / "icon.ico") as ico:
+            ico.size = (64, 64)
+            image = ico.convert("RGBA")
+        ImageDraw.Draw(image).ellipse((36, 36, 63, 63), fill=COLOURS[state], outline="white",
+                                      width=3)
         return image
 
     def state(self) -> str:

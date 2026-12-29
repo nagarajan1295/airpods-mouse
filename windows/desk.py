@@ -218,6 +218,20 @@ class DeskReceiver(Receiver):
             log.info("Cursor sensitivity %.2fx", self.cal.sensitivity)
         self._save()
 
+    def apply_setting(self, name: str, value: float) -> None:
+        """The sliders in the app."""
+        low, high, field = {"sensitivity": (0.4, 3.0, "sensitivity"),
+                            "scroll_speed": (0.1, 10.0, "scroll_speed"),
+                            "buffer": (1.0, 20.0, "scroll_buffer")}[name]
+        setattr(self.cal, field, min(high, max(low, value)))
+        log.info("%s set to %.2f from the phone", name, getattr(self.cal, field))
+        self._save()
+
+    def status(self) -> dict:
+        return {**super().status(), "sensitivity": self.cal.sensitivity,
+                "scroll_speed": self.cal.scroll_speed, "buffer": self.cal.scroll_buffer,
+                "calibrating": self._step is not None}
+
     def adjust_buffer(self, degrees: float) -> None:
         """Shift+F6/F7: narrow or widen the no-scroll zone."""
         self.cal.scroll_buffer = min(20.0, max(1.0, self.cal.scroll_buffer + degrees))
@@ -348,6 +362,7 @@ class DeskReceiver(Receiver):
                 if not self.scrolling:
                     self._mouse.move(*where)
                 self._mouse.click(button)
+                self.on_click(button)
                 log.info("%s click (shoulder flick)", button)
         if sample.t < self._settle_until:
             return

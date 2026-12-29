@@ -28,6 +28,13 @@
     NSTimeInterval _lastPong[16], _startedAt;
     UIStackView *_list;
     UIButton *_addButton;
+    UIButton *_scrollButton, *_calibrateButton;
+    UISlider *_sliders[3];  // sensitivity, scroll speed (log2), buffer
+    UILabel *_sliderLabels[3];
+    UIStackView *_controls;
+    UISwitch *_autoSwitch;
+    UIImpactFeedbackGenerator *_feedback;
+    BOOL _scrolling, _calibrating;
     UIButton *_startButton, *_recenterButton, *_pauseButton, *_leftButton, *_rightButton;
     UILabel *_status, *_headphones, *_angles, *_lastClick;
 }
@@ -70,7 +77,35 @@
     heading.textColor = UIColor.secondaryLabelColor;
     _addButton = [self button:@"Add computer" action:@selector(addComputer)];
     _startButton = [self button:@"Start" action:@selector(toggleRun)];
-    _recenterButton = [self button:@"Bring cursor to screen middle" action:@selector(recenter)];
+    _recenterButton = [self button:@"Recenter (F9)" action:@selector(recenter)];
+    _scrollButton = [self button:@"Scroll mode (F4)" action:@selector(toggleScroll)];
+    _calibrateButton = [self button:@"Calibrate (F3)" action:@selector(calibrate)];
+    _feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+    NSArray *ranges = @[ @[ @0.4, @3, @1 ], @[ @(log2(0.1)), @(log2(10)), @0 ], @[ @1, @20, @5 ] ];
+    _controls = [UIStackView new];
+    _controls.axis = UILayoutConstraintAxisVertical;
+    _controls.spacing = 6;
+    for (int i = 0; i < 3; i++) {
+        _sliderLabels[i] = [self label:@""];
+        _sliders[i] = [UISlider new];
+        _sliders[i].minimumValue = [ranges[i][0] floatValue];
+        _sliders[i].maximumValue = [ranges[i][1] floatValue];
+        _sliders[i].value = [ranges[i][2] floatValue];
+        _sliders[i].tag = i;
+        [_sliders[i] addTarget:self action:@selector(sliderMoved:) forControlEvents:UIControlEventValueChanged];
+        [_sliders[i] addTarget:self action:@selector(sliderReleased:)
+              forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+        [_controls addArrangedSubview:_sliderLabels[i]];
+        [_controls addArrangedSubview:_sliders[i]];
+        [self sliderMoved:_sliders[i]];
+    }
+    _autoSwitch = [UISwitch new];
+    _autoSwitch.on = [NSUserDefaults.standardUserDefaults boolForKey:@"autoSwitch"];
+    [_autoSwitch addTarget:self action:@selector(autoChanged) forControlEvents:UIControlEventValueChanged];
+    UIStackView *autoRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self label:@"Switch computers automatically"], _autoSwitch
+    ]];
+    autoRow.alignment = UIStackViewAlignmentCenter;
     _pauseButton = [self button:@"Pause mouse" action:@selector(togglePause)];
     _leftButton = [self button:@"Left click" action:@selector(leftClick)];
     _rightButton = [self button:@"Right click" action:@selector(rightClick)];
@@ -89,7 +124,8 @@
     help.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCallout];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        title, heading, _list, _addButton, _startButton, _recenterButton, _pauseButton, clicks,
+        title, heading, _list, _addButton, autoRow, _startButton, _recenterButton, _scrollButton, _calibrateButton,
+        _pauseButton, clicks, _controls,
         _headphones, _status, _angles, _lastClick, help
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -120,7 +156,11 @@
 - (void)refresh {
     [_startButton setTitle:_running ? @"Stop" : @"Start" forState:UIControlStateNormal];
     [_pauseButton setTitle:_paused ? @"Resume mouse" : @"Pause mouse" forState:UIControlStateNormal];
-    for (UIView *view in @[ _recenterButton, _pauseButton, _leftButton, _rightButton ]) view.hidden = !_running;
+    for (UIView *view in @[ _recenterButton, _scrollButton, _calibrateButton, _pauseButton, _leftButton, _rightButton,
+                            _controls ])
+        view.hidden = !_running;
+    [_scrollButton setTitle:_scrolling ? @"Scroll mode: ON (F4)" : @"Scroll mode (F4)" forState:UIControlStateNormal];
+    [_calibrateButton setTitle:_calibrating ? @"Capture this spot (F3)" : @"Calibrate (F3)" forState:UIControlStateNormal];
     _addButton.hidden = _running;  // addresses are looked up at Start
     [self showComputers];
 }
@@ -148,18 +188,66 @@
 }
 
 - (void)showComputers {
-    for (UIView *view in _list.arrangedSubviews.copy) [view removeFromSuperview];
-    for (NSInteger i = 0; i < (NSInteger)_computers.count; i++) {
-        NSDictionary *c = _computers[i];
-        NSString *title = [NSString stringWithFormat:@"%@%@  (%@)%@", i == _current ? @"✓ " : @"", c[@"name"],
-                                                     c[@"host"], [self isReachable:i] ? @"  ●" : @""];
-        UIButton *row = [self button:title action:@selector(pickComputer:)];
-        row.tag = i;
-        row.backgroundColor = [UIColor.systemGreenColor colorWithAlphaComponent:i == _current ? 0.3 : 0.08];
+    // rows are reused, so a tap isn't lost when the list refreshes
+    while (_list.arrangedSubviews.count > _computers.count) [_list.arrangedSubviews.lastObject removeFromSuperview];
+    while (_list.arrangedSubviews.count < _computers.count) {
+        UIButton *row = [self button:@"" action:@selector(pickComputer:)];
+        row.tag = _list.arrangedSubviews.count;
         [row addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                 action:@selector(holdComputer:)]];
         [_list addArrangedSubview:row];
     }
+    for (NSInteger i = 0; i < (NSInteger)_computers.count; i++) {
+        NSDictionary *c = _computers[i];
+        UIButton *row = (UIButton *)_list.arrangedSubviews[i];
+        [row setTitle:[NSString stringWithFormat:@"%@%@  (%@)%@", i == _current ? @"✓ " : @"", c[@"name"], c[@"host"],
+                                                 [self isReachable:i] ? @"  ●" : @""]
+             forState:UIControlStateNormal];
+        row.backgroundColor = [UIColor.systemGreenColor colorWithAlphaComponent:i == _current ? 0.3 : 0.08];
+    }
+}
+
+#pragma mark - Buttons and sliders
+
+- (void)toggleScroll { [self send:@{@"cmd" : @"toggle_scroll"}]; [self pingSoon]; }
+- (void)calibrate { [self send:@{@"cmd" : @"calibrate"}]; [self pingSoon]; }
+
+- (void)pingSoon {
+    __weak MouseController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{ [weakSelf ping]; });
+}
+
+- (void)sliderMoved:(UISlider *)slider {
+    float v = slider.value;
+    NSString *text = slider.tag == 0 ? [NSString stringWithFormat:@"Cursor speed %.2fx", v]
+                     : slider.tag == 1 ? [NSString stringWithFormat:@"Scroll speed %.2fx", pow(2, v)]
+                                       : [NSString stringWithFormat:@"Scroll buffer %.0f°", v];
+    _sliderLabels[slider.tag].text = text;
+}
+
+- (void)sliderReleased:(UISlider *)slider {
+    NSArray *names = @[ @"sensitivity", @"scroll_speed", @"buffer" ];
+    double value = slider.tag == 1 ? pow(2, slider.value) : slider.tag == 2 ? round(slider.value) : slider.value;
+    [self send:@{@"set" : names[slider.tag], @"value" : @(value)}];
+}
+
+- (void)autoChanged {
+    [NSUserDefaults.standardUserDefaults setBool:_autoSwitch.on forKey:@"autoSwitch"];
+}
+
+// The selected computer's own settings, so the sliders show what it is using.
+- (void)showStatus:(NSDictionary *)reply {
+    NSArray *names = @[ @"sensitivity", @"scroll_speed", @"buffer" ];
+    for (int i = 0; i < 3; i++) {
+        NSNumber *n = reply[names[i]];
+        if (![n isKindOfClass:NSNumber.class] || _sliders[i].isTracking) continue;
+        _sliders[i].value = i == 1 ? log2(n.doubleValue) : n.doubleValue;
+        [self sliderMoved:_sliders[i]];
+    }
+    _scrolling = [reply[@"scrolling"] boolValue];
+    _paused = [reply[@"paused"] boolValue];
+    _calibrating = [reply[@"calibrating"] boolValue];
+    [self refresh];
 }
 
 - (void)pickComputer:(UIButton *)row {
@@ -239,16 +327,28 @@
 // Every two seconds ask each saved computer whether it is there, and move to
 // one that answers if the selected one stops answering.
 - (void)ping {
-    static const char message[] = "{\"cmd\":\"ping\"}";
+    if (_socket < 0) return;
+    NSString *key = [NSUserDefaults.standardUserDefaults stringForKey:@"pairKey"];
+    if (!key) {
+        key = NSUUID.UUID.UUIDString;
+        [NSUserDefaults.standardUserDefaults setObject:key forKey:@"pairKey"];
+    }
+    // the PC matches the start of this text, so keep "cmd" first
+    NSData *message = [[NSString stringWithFormat:@"{\"cmd\":\"ping\",\"key\":\"%@\"}", key]
+        dataUsingEncoding:NSUTF8StringEncoding];
     for (NSInteger i = 0; i < (NSInteger)_computers.count; i++)
         if (_address[i].sin_family)
-            sendto(_socket, message, strlen(message), 0, (struct sockaddr *)&_address[i], sizeof(_address[i]));
-    if (![self isReachable:_current] && NSProcessInfo.processInfo.systemUptime - _startedAt > 6)
+            sendto(_socket, message.bytes, message.length, 0, (struct sockaddr *)&_address[i], sizeof(_address[i]));
+    if (_autoSwitch.on && ![self isReachable:_current] && NSProcessInfo.processInfo.systemUptime - _startedAt > 6)
         for (NSInteger i = 0; i < (NSInteger)_computers.count; i++)
             if ([self isReachable:i]) {
                 [self useComputer:i];
                 break;
             }
+    if (![self isReachable:_current] && NSProcessInfo.processInfo.systemUptime - _startedAt > 6)
+        _status.text = [_computers[_current][@"name"] stringByAppendingString:@" isn't answering"];
+    else
+        _status.text = [@"Streaming to " stringByAppendingString:_computers[_current][@"name"]];
     [self showComputers];
 }
 
@@ -256,10 +356,19 @@
     char buffer[512];
     struct sockaddr_in from;
     socklen_t length = sizeof(from);
-    if (recvfrom(_socket, buffer, sizeof(buffer), 0, (struct sockaddr *)&from, &length) <= 0) return;
+    ssize_t size = recvfrom(_socket, buffer, sizeof(buffer), 0, (struct sockaddr *)&from, &length);
+    if (size <= 0) return;
+    id reply = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:buffer length:size] options:0 error:nil];
+    if (![reply isKindOfClass:NSDictionary.class]) return;
     for (NSInteger i = 0; i < (NSInteger)_computers.count; i++)
         if (_address[i].sin_addr.s_addr == from.sin_addr.s_addr && _address[i].sin_port == from.sin_port)
-            _lastPong[i] = NSProcessInfo.processInfo.systemUptime;
+            if (reply[@"clicked"]) {
+                [_feedback impactOccurred];  // iOS only vibrates while the app is on screen
+                _lastClick.text = [@"Last click: " stringByAppendingString:[reply[@"clicked"] description]];
+            } else {
+                _lastPong[i] = NSProcessInfo.processInfo.systemUptime;
+                if (i == _current) [self showStatus:reply];
+            }
 }
 
 #pragma mark - Controls

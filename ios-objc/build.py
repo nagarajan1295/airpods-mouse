@@ -7,10 +7,13 @@ SideStore / Sideloadly.
 """
 
 import argparse
+import io
 import plistlib
 import subprocess
 import zipfile
 from pathlib import Path
+
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent / "toolchain"
@@ -37,13 +40,16 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "1.1",
-    "CFBundleVersion": "2",
+    "CFBundleShortVersionString": "1.2",
+    "CFBundleVersion": "3",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
     "MinimumOSVersion": "15.0",
     "UIDeviceFamily": [1, 2],
+    "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}},
+    "CFBundleIcons~ipad": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60",
+                                                                         "AppIcon76x76"]}},
     "UILaunchScreen": {},
     "UIBackgroundModes": ["audio"],  # keep streaming after leaving the app
     "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
@@ -51,10 +57,20 @@ plist = {
     "NSLocalNetworkUsageDescription": "Sends head movement to your PC on this Wi-Fi network.",
 }
 
+def icon(size):
+    data = io.BytesIO()
+    with Image.open(HERE.parent / "icon" / "icon.png") as image:
+        image.resize((size, size), Image.LANCZOS).save(data, "PNG")
+    return data.getvalue()
+
+
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),
-                             ("Info.plist", plistlib.dumps(plist), 0o644)):
+                             ("Info.plist", plistlib.dumps(plist), 0o644),
+                             ("AppIcon60x60@2x.png", icon(120), 0o644),
+                             ("AppIcon60x60@3x.png", icon(180), 0o644),
+                             ("AppIcon76x76@2x~ipad.png", icon(152), 0o644)):
         info = zipfile.ZipInfo(f"Payload/AirPodsMouse.app/{name}")
         info.create_system = 3  # Unix, so the executable bit is kept
         info.external_attr = (0o100000 | mode) << 16

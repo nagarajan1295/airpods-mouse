@@ -19,7 +19,9 @@ MAX_PACKET_BYTES = 512
 COMMANDS = frozenset({
     "recenter", "pause", "resume",
     "left_click", "right_click", "double_click",  # AirPods stem presses / app buttons
+    "toggle_scroll", "calibrate",  # app buttons
 })
+SETTINGS = frozenset({"sensitivity", "scroll_speed", "buffer"})  # app sliders
 
 
 class ProtocolError(ValueError):
@@ -31,6 +33,12 @@ class Command:
     name: str
 
 
+@dataclass(frozen=True)
+class Setting:
+    name: str
+    value: float
+
+
 def _finite_number(obj: dict, key: str) -> float:
     value = obj.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -40,7 +48,7 @@ def _finite_number(obj: dict, key: str) -> float:
     return float(value)
 
 
-def parse_packet(data: bytes) -> Sample | Command:
+def parse_packet(data: bytes) -> Sample | Command | Setting:
     if len(data) > MAX_PACKET_BYTES:
         raise ProtocolError("packet too large")
     try:
@@ -49,6 +57,11 @@ def parse_packet(data: bytes) -> Sample | Command:
         raise ProtocolError(f"not valid JSON: {exc}") from exc
     if not isinstance(obj, dict):
         raise ProtocolError("packet must be a JSON object")
+
+    if "set" in obj:
+        if obj["set"] not in SETTINGS:
+            raise ProtocolError(f"unknown setting: {obj['set']!r}")
+        return Setting(obj["set"], _finite_number(obj, "value"))
 
     if "cmd" in obj:
         name = obj["cmd"]

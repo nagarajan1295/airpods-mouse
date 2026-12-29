@@ -46,7 +46,7 @@ from head_mapper import (
     step_relative,
 )
 from mouse_win import VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse, shift_held
-from protocol import MAX_PACKET_BYTES, Command, ProtocolError, parse_packet
+from protocol import MAX_PACKET_BYTES, Command, ProtocolError, Setting, parse_packet
 
 DEFAULT_PORT = 5005
 POLL_SECONDS = 0.05  # how often hotkeys are checked when no packets arrive
@@ -55,6 +55,8 @@ POLL_SECONDS = 0.05  # how often hotkeys are checked when no packets arrive
 RECENTER_DELAY_SECONDS = 2.0
 PHONE_IDLE_SECONDS = 5.0  # after this much silence another address may connect
 PING = b'{"cmd":"ping"}'  # the app asking which computers are reachable
+PING_START = PING[:-1]  # newer apps add their pairing key
+PAIRED_FILE = Path(__file__).with_name("paired_phone.json")
 CURSOR_HISTORY_SECONDS = 1.5  # how much cursor history to keep for aiming clicks
 SETTINGS_FILE = Path(__file__).with_name("airpods_mouse_settings.json")
 SPEED_STEP = 1.25  # F6 / F7 change speed by this factor
@@ -177,6 +179,7 @@ class Receiver:
         self._last_debug_t = float("-inf")
         self.paused = False
         self.scrolling = False
+        self.on_click = lambda button: None  # tells the phone, so it can vibrate
         self.scroll_speed = 1.0
 
     def toggle_head_clicks(self) -> None:
@@ -194,10 +197,18 @@ class Receiver:
         log.info("Scroll mode %s (F4)", "on" if self.scrolling else "off")
 
     def handle(self, message: Sample | Command) -> None:
-        if isinstance(message, Command):
+        if isinstance(message, Setting):
+            self.apply_setting(message.name, message.value)
+        elif isinstance(message, Command):
             self._handle_command(message.name)
         else:
             self._handle_sample(message)
+
+    def apply_setting(self, name: str, value: float) -> None:
+        pass  # only the calibrated mode has app sliders
+
+    def status(self) -> dict:
+        return {"scrolling": self.scrolling, "paused": self.paused}
 
     def recenter(self) -> None:
         sample = self._last_sample
@@ -245,6 +256,10 @@ class Receiver:
                 self._recenter_pending = True  # give time to look at the PC
             else:
                 self.recenter()
+        elif name == "toggle_scroll":
+            self.toggle_scroll()
+        elif name == "calibrate" and hasattr(self, "calibrate_step"):
+            self.calibrate_step()
         elif name in ("pause", "resume"):
             self.set_paused(name == "pause")
 
@@ -258,6 +273,7 @@ class Receiver:
             self._mouse.move(*aim)
         for _ in range(count):
             self._mouse.click(button)
+        self.on_click(button)
         log.info("%s %s at %s", button, "double-click" if count == 2 else "click",
                  aim or "current position")
 
@@ -353,13 +369,48 @@ def _handle_hotkeys(hotkeys: HotkeyWatcher, receiver: Receiver) -> None:
                 save_speed(speed)
 
 
+def paired_key(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["key"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def answer_ping(data: bytes, receiver: Receiver, path: Path | None) -> dict | None:
+    """The reply to a ping, or None if it's from a phone this PC isn't paired with.
+
+    The first phone that sends a key is remembered; after that, only it is accepted.
+    """
+    try:
+        key = json.loads(data.decode("utf-8")).get("key")
+    except (ValueError, AttributeError):
+        return None
+    saved = paired_key(path)
+    if saved is not None and key != saved:
+        return None
+    if saved is None and path is not None and isinstance(key, str) and len(key) >= 16:
+        path.write_text(json.dumps({"key": key}), encoding="utf-8")
+        log.info("Paired with this phone: other devices are now ignored")
+    return {"pong": socket.gethostname(), **receiver.status()}
+
+
 def run(sock: socket.socket, receiver: Receiver, allow: str | None,
-        seconds: float | None) -> None:
+        seconds: float | None, pairing: Path | None = None) -> None:
     hotkeys = HotkeyWatcher([VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9])
     locked_ip = allow
     deadline = time.monotonic() + seconds if seconds else None
 
     last_heard = 0.0
+    trusted: set[str] = set()  # addresses that proved they are the paired phone
+    phone: list = []
+
+    def clicked(button: str) -> None:
+        if phone:
+            sock.sendto(json.dumps({"clicked": button}).encode(), phone[0])
+
+    receiver.on_click = clicked
 
     while deadline is None or time.monotonic() < deadline:
         _handle_hotkeys(hotkeys, receiver)
@@ -371,9 +422,13 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         except (socket.timeout, ConnectionResetError):
             continue  # nothing arrived (Windows also raises reset for UDP)
 
-        if data == PING:  # answered without connecting
-            if allow is None or ip == allow:
-                sock.sendto(json.dumps({"pong": socket.gethostname()}).encode(), (ip, _port))
+        if data.startswith(PING_START):  # answered without connecting
+            reply = answer_ping(data, receiver, pairing) if allow in (None, ip) else None
+            if reply is not None:
+                trusted.add(ip)
+                sock.sendto(json.dumps(reply).encode(), (ip, _port))
+            continue
+        if ip not in trusted and paired_key(pairing) is not None:
             continue
 
         if locked_ip is None:
@@ -383,6 +438,7 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
             log.debug("Ignored packet from %s", ip)
             continue
         last_heard = time.monotonic()
+        phone[:] = [(ip, _port)]
 
         try:
             message = parse_packet(data)
@@ -444,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with sock:
-            run(sock, receiver, args.allow, args.seconds)
+            run(sock, receiver, args.allow, args.seconds, PAIRED_FILE)
     except KeyboardInterrupt:
         log.info("Stopped")
     return 0

@@ -251,3 +251,27 @@ def test_pings_are_answered_without_connecting():
     thread.join()
     server.close()
     assert head.rx._last_sample is None
+
+
+def test_only_the_paired_phone_is_answered(tmp_path):
+    import receiver as receiver_module
+
+    head, path = Head(), tmp_path / "paired.json"
+    mine = b'{"cmd":"ping","key":"0123456789abcdef-mine"}'
+    other = b'{"cmd":"ping","key":"0123456789abcdef-them"}'
+    assert receiver_module.answer_ping(mine, head.rx, path)["buffer"] == 5.0
+    assert receiver_module.answer_ping(other, head.rx, path) is None
+    assert receiver_module.answer_ping(receiver_module.PING, head.rx, path) is None
+    assert receiver_module.answer_ping(mine, head.rx, path) is not None
+
+
+def test_phone_buttons_and_sliders():
+    from protocol import parse_packet
+
+    head = Head()
+    head.look()
+    head.rx.handle(parse_packet(b'{"cmd":"toggle_scroll"}'))
+    head.rx.handle(parse_packet(b'{"set":"scroll_speed","value":99}'))
+    head.rx.handle(parse_packet(b'{"set":"buffer","value":8}'))
+    assert head.rx.scrolling and head.rx.cal.scroll_speed == 10.0
+    assert head.rx.cal.scroll_buffer == 8
