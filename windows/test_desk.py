@@ -189,3 +189,25 @@ def test_recenter_while_scrolling_sets_only_the_scroll_level():
     head.look()
     head.rx.toggle_scroll()
     assert close(head.look(10, 3), before)
+
+
+def test_scroll_level_set_with_f9_is_saved_and_reused(tmp_path):
+    path = tmp_path / "cal.json"
+
+    def start():
+        head = Head()
+        head.rx = DeskReceiver(head.mouse, MapperConfig(1920, 1080), GestureConfig(), False,
+                               path=path)
+        return head
+
+    head = start()
+    head.look()
+    head.rx.toggle_scroll()
+    head.look(pitch=7)
+    head.rx.recenter()
+    again = start()  # a restart
+    again.look(pitch=15)
+    again.rx.toggle_scroll()  # F4 while looking somewhere else
+    again.mouse.wheel.clear()
+    again.look(pitch=7)
+    assert again.mouse.wheel == []

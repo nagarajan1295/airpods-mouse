@@ -40,6 +40,7 @@ class Calibration:
     sensitivity: float = 1.0  # above 1 = less head movement needed
     scroll_speed: float = 1.0
     scroll_style: str = "tilt"  # "tilt": keeps scrolling; "follow": moves as the head moves
+    scroll_level: float | None = None  # head pitch that means "don't scroll", set by F9
 
 
 class ShoulderFlick:
@@ -164,8 +165,9 @@ class DeskReceiver(Receiver):
         self._cancel_calibration()
         if self.scrolling:
             # only the scroll level changes; the cursor alignment is left alone
-            self._scroll_zero = sample.pitch
+            self._scroll_zero = self.cal.scroll_level = sample.pitch
             self._scroll_carry = 0.0
+            self._save()
             log.info("Scroll level set: no scrolling while you hold your head like this")
             return
         self._zero = sample
@@ -181,7 +183,9 @@ class DeskReceiver(Receiver):
         self._cancel_calibration()
         super().toggle_scroll()
         if self._last_sample is not None:
-            self._scroll_zero = self._last_sample.pitch  # level = however you look now
+            # the level saved with F9, or failing that however you're looking now
+            saved = self.cal.scroll_level
+            self._scroll_zero = self._last_sample.pitch if saved is None else saved
         self._scroll_carry = 0.0
         self._scroll_t = None
 
@@ -251,7 +255,7 @@ class DeskReceiver(Receiver):
             self._mouse.move(*self._target(name))
             log.info("Look at the cursor (%s), hold still, press F3 (F9 cancels)", name)
             return
-        self.cal = replace(self.cal, cx=self._new_centre[0], cy=self._new_centre[1], **self._new)
+        self.cal = replace(self.cal, scroll_level=None, cx=self._new_centre[0], cy=self._new_centre[1], **self._new)
         self._step = None
         self._save()
         log.info("Calibrated: left %.0f, right %.0f, top %.0f, bottom %.0f degrees",
