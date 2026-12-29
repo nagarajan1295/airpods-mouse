@@ -229,3 +229,25 @@ def test_quick_glances_do_not_scroll_and_the_buffer_can_be_widened():
     head.mouse.wheel.clear()
     head.look(pitch=8)
     assert head.mouse.wheel == []
+
+
+def test_pings_are_answered_without_connecting():
+    import json
+    import socket
+    import threading
+
+    import receiver as receiver_module
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(0.05)
+    head = Head()
+    thread = threading.Thread(target=receiver_module.run, args=(server, head.rx, None, 1.0))
+    thread.start()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as phone:
+        phone.settimeout(1)
+        phone.sendto(receiver_module.PING, server.getsockname())
+        assert json.loads(phone.recv(200))["pong"] == socket.gethostname()
+    thread.join()
+    server.close()
+    assert head.rx._last_sample is None

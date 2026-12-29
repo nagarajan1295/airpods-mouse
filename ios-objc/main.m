@@ -4,11 +4,12 @@
 #import <CoreMotion/CoreMotion.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <UIKit/UIKit.h>
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-@interface MouseController : UIViewController <CMHeadphoneMotionManagerDelegate, UITextFieldDelegate>
+@interface MouseController : UIViewController <CMHeadphoneMotionManagerDelegate>
 @end
 
 @implementation MouseController {
@@ -19,7 +20,14 @@
     NSDate *_lastPressDate;
     int _socket;
     BOOL _running, _paused;
-    UITextField *_host, *_port;
+    dispatch_source_t _reader;
+    NSTimer *_pingTimer;
+    NSMutableArray<NSDictionary *> *_computers;  // name, host, port
+    NSInteger _current;
+    struct sockaddr_in _address[16];
+    NSTimeInterval _lastPong[16], _startedAt;
+    UIStackView *_list;
+    UIButton *_addButton;
     UIButton *_startButton, *_recenterButton, *_pauseButton, *_leftButton, *_rightButton;
     UILabel *_status, *_headphones, *_angles, *_lastClick;
 }
@@ -44,17 +52,6 @@
     return button;
 }
 
-- (UITextField *)field:(NSString *)placeholder key:(NSString *)key fallback:(NSString *)fallback {
-    UITextField *field = [UITextField new];
-    field.placeholder = placeholder;
-    field.text = [NSUserDefaults.standardUserDefaults stringForKey:key] ?: fallback;
-    field.borderStyle = UITextBorderStyleRoundedRect;
-    field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-    field.autocorrectionType = UITextAutocorrectionTypeNo;
-    field.delegate = self;
-    return field;
-}
-
 - (void)viewDidLoad {
     [super viewDidLoad];
     _socket = -1;
@@ -65,8 +62,13 @@
 
     UILabel *title = [self label:@"AirPods Mouse"];
     title.font = [UIFont boldSystemFontOfSize:30];
-    _host = [self field:@"PC IP address (e.g. 192.168.1.38)" key:@"pcHost" fallback:@""];
-    _port = [self field:@"Port" key:@"pcPort" fallback:@"5005"];
+    [self loadComputers];
+    _list = [UIStackView new];
+    _list.axis = UILayoutConstraintAxisVertical;
+    _list.spacing = 8;
+    UILabel *heading = [self label:@"Computers (tap to use, hold to edit)"];
+    heading.textColor = UIColor.secondaryLabelColor;
+    _addButton = [self button:@"Add computer" action:@selector(addComputer)];
     _startButton = [self button:@"Start" action:@selector(toggleRun)];
     _recenterButton = [self button:@"Bring cursor to screen middle" action:@selector(recenter)];
     _pauseButton = [self button:@"Pause mouse" action:@selector(togglePause)];
@@ -82,12 +84,12 @@
     UILabel *help = [self label:@"Turn → move cursor (hold still = cursor stays)\n"
                                  "Press AirPods stem once → left click\n"
                                  "Press twice → right click\nPress three times → double-click\n"
-                                 "Keep this app open, and don't play music while using it."];
+                                 "You can leave the app once it is streaming, but don't play music or video."];
     help.textColor = UIColor.secondaryLabelColor;
     help.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCallout];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        title, _host, _port, _startButton, _recenterButton, _pauseButton, clicks,
+        title, heading, _list, _addButton, _startButton, _recenterButton, _pauseButton, clicks,
         _headphones, _status, _angles, _lastClick, help
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -119,51 +121,190 @@
     [_startButton setTitle:_running ? @"Stop" : @"Start" forState:UIControlStateNormal];
     [_pauseButton setTitle:_paused ? @"Resume mouse" : @"Pause mouse" forState:UIControlStateNormal];
     for (UIView *view in @[ _recenterButton, _pauseButton, _leftButton, _rightButton ]) view.hidden = !_running;
-    _host.enabled = _port.enabled = !_running;
+    _addButton.hidden = _running;  // addresses are looked up at Start
+    [self showComputers];
 }
 
-- (BOOL)textFieldShouldReturn:(UITextField *)field {
-    [field resignFirstResponder];
-    return YES;
+#pragma mark - Computers
+
+- (void)loadComputers {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    _computers = [[d arrayForKey:@"computers"] mutableCopy] ?: [NSMutableArray new];
+    NSString *old = [d stringForKey:@"pcHost"];  // the single address of the first version
+    if (_computers.count == 0 && old.length)
+        [_computers addObject:@{@"name" : @"My PC", @"host" : old, @"port" : [d stringForKey:@"pcPort"] ?: @"5005"}];
+    _current = MIN(MAX([d integerForKey:@"current"], 0), MAX((NSInteger)_computers.count - 1, 0));
+}
+
+- (void)saveComputers {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setObject:_computers forKey:@"computers"];
+    [d setInteger:_current forKey:@"current"];
+    [d removeObjectForKey:@"pcHost"];
+}
+
+- (BOOL)isReachable:(NSInteger)i {
+    return _running && _lastPong[i] > 0 && NSProcessInfo.processInfo.systemUptime - _lastPong[i] < 6;
+}
+
+- (void)showComputers {
+    for (UIView *view in _list.arrangedSubviews.copy) [view removeFromSuperview];
+    for (NSInteger i = 0; i < (NSInteger)_computers.count; i++) {
+        NSDictionary *c = _computers[i];
+        NSString *title = [NSString stringWithFormat:@"%@%@  (%@)%@", i == _current ? @"✓ " : @"", c[@"name"],
+                                                     c[@"host"], [self isReachable:i] ? @"  ●" : @""];
+        UIButton *row = [self button:title action:@selector(pickComputer:)];
+        row.tag = i;
+        row.backgroundColor = [UIColor.systemGreenColor colorWithAlphaComponent:i == _current ? 0.3 : 0.08];
+        [row addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                action:@selector(holdComputer:)]];
+        [_list addArrangedSubview:row];
+    }
+}
+
+- (void)pickComputer:(UIButton *)row {
+    [self useComputer:row.tag];
+}
+
+- (void)useComputer:(NSInteger)i {
+    _current = i;
+    _startedAt = NSProcessInfo.processInfo.systemUptime;  // give it a moment to answer
+    [self saveComputers];
+    if (_running) _status.text = [@"Streaming to " stringByAppendingString:_computers[i][@"name"]];
+    [self showComputers];
+}
+
+- (void)addComputer {
+    if (_computers.count >= 16) return;
+    [self edit:-1];
+}
+
+- (void)holdComputer:(UILongPressGestureRecognizer *)press {
+    if (press.state == UIGestureRecognizerStateBegan && !_running) [self edit:press.view.tag];
+}
+
+- (void)edit:(NSInteger)i {
+    NSDictionary *c = i >= 0 ? _computers[i] : @{@"name" : @"", @"host" : @"", @"port" : @"5005"};
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:i >= 0 ? @"Edit computer" : @"Add computer"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *keys = @[ @"name", @"host", @"port" ];
+    NSArray *hints = @[ @"Name (e.g. Lab PC)", @"IP address", @"Port" ];
+    for (NSUInteger k = 0; k < keys.count; k++)
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.placeholder = hints[k];
+            field.text = c[keys[k]];
+            field.autocorrectionType = UITextAutocorrectionTypeNo;
+            if (k) field.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        }];
+    __weak MouseController *weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [weakSelf save:weakAlert.textFields at:i];
+    }]];
+    if (i >= 0)
+        [alert addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            [weakSelf remove:i];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)save:(NSArray<UITextField *> *)fields at:(NSInteger)i {
+    NSCharacterSet *space = NSCharacterSet.whitespaceCharacterSet;
+    NSString *name = [fields[0].text stringByTrimmingCharactersInSet:space];
+    NSString *host = [fields[1].text stringByTrimmingCharactersInSet:space];
+    int port = fields[2].text.intValue;
+    if (!host.length || port < 1 || port > 65535) {
+        _status.text = @"A computer needs an IP address and a port such as 5005";
+        return;
+    }
+    NSDictionary *c = @{@"name" : name.length ? name : host, @"host" : host, @"port" : @(port).stringValue};
+    if (i >= 0) _computers[i] = c;
+    else {
+        [_computers addObject:c];
+        _current = _computers.count - 1;
+    }
+    [self saveComputers];
+    [self showComputers];
+}
+
+- (void)remove:(NSInteger)i {
+    [_computers removeObjectAtIndex:i];
+    if (_current >= i && _current > 0) _current--;
+    [self saveComputers];
+    [self showComputers];
+}
+
+// Every two seconds ask each saved computer whether it is there, and move to
+// one that answers if the selected one stops answering.
+- (void)ping {
+    static const char message[] = "{\"cmd\":\"ping\"}";
+    for (NSInteger i = 0; i < (NSInteger)_computers.count; i++)
+        if (_address[i].sin_family)
+            sendto(_socket, message, strlen(message), 0, (struct sockaddr *)&_address[i], sizeof(_address[i]));
+    if (![self isReachable:_current] && NSProcessInfo.processInfo.systemUptime - _startedAt > 6)
+        for (NSInteger i = 0; i < (NSInteger)_computers.count; i++)
+            if ([self isReachable:i]) {
+                [self useComputer:i];
+                break;
+            }
+    [self showComputers];
+}
+
+- (void)readReplies {
+    char buffer[512];
+    struct sockaddr_in from;
+    socklen_t length = sizeof(from);
+    if (recvfrom(_socket, buffer, sizeof(buffer), 0, (struct sockaddr *)&from, &length) <= 0) return;
+    for (NSInteger i = 0; i < (NSInteger)_computers.count; i++)
+        if (_address[i].sin_addr.s_addr == from.sin_addr.s_addr && _address[i].sin_port == from.sin_port)
+            _lastPong[i] = NSProcessInfo.processInfo.systemUptime;
 }
 
 #pragma mark - Controls
 
 - (void)toggleRun {
-    [self.view endEditing:YES];
     if (_running) [self stop];
     else [self start];
 }
 
 - (void)start {
-    NSString *host = [_host.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-    int port = _port.text.intValue;
-    if (host.length == 0) { _status.text = @"Enter your PC's IP address"; return; }
-    if (port < 1 || port > 65535) { _status.text = @"Port must be a number like 5005"; return; }
+    if (!_computers.count) { _status.text = @"Add a computer first"; return; }
     if (!_motion.isDeviceMotionAvailable) { _status.text = @"Head tracking isn't available on this device"; return; }
+    _socket = socket(AF_INET, SOCK_DGRAM, 0);
+    if (_socket < 0) { _status.text = @"Network error"; return; }
 
-    struct addrinfo hints = {0}, *result = NULL;
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    if (getaddrinfo(host.UTF8String, @(port).stringValue.UTF8String, &hints, &result) != 0 || !result) {
-        _status.text = @"Network error: can't use that address";
-        return;
+    memset(_address, 0, sizeof(_address));
+    memset(_lastPong, 0, sizeof(_lastPong));
+    for (NSInteger i = 0; i < (NSInteger)_computers.count; i++) {
+        struct addrinfo hints = {0}, *result = NULL;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (getaddrinfo([_computers[i][@"host"] UTF8String], [_computers[i][@"port"] UTF8String], &hints, &result) == 0 && result) {
+            memcpy(&_address[i], result->ai_addr, sizeof(_address[i]));
+            freeaddrinfo(result);
+        }
     }
-    _socket = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    int failed = _socket < 0 || connect(_socket, result->ai_addr, result->ai_addrlen) != 0;
-    freeaddrinfo(result);
-    if (failed) { [self closeSocket]; _status.text = @"Network error: can't reach that address"; return; }
 
-    [NSUserDefaults.standardUserDefaults setObject:host forKey:@"pcHost"];
-    [NSUserDefaults.standardUserDefaults setObject:_port.text forKey:@"pcPort"];
-    [self startMotion];
+    int fd = _socket;
+    _reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0, dispatch_get_main_queue());
+    __weak MouseController *weakSelf = self;
+    dispatch_source_set_event_handler(_reader, ^{ [weakSelf readReplies]; });
+    dispatch_source_set_cancel_handler(_reader, ^{ close(fd); });
+    dispatch_resume(_reader);
+
     _running = YES;
     _paused = NO;
+    _startedAt = NSProcessInfo.processInfo.systemUptime - 4;  // switch soon if it is silent
+    _pingTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(ping) userInfo:nil repeats:YES];
+    [self startMotion];
     UIApplication.sharedApplication.idleTimerDisabled = YES;  // keep the screen awake
-    _status.text = [NSString stringWithFormat:@"Streaming to %@:%d", host, port];
+    _status.text = [@"Streaming to " stringByAppendingString:_computers[_current][@"name"]];
     NSError *error = nil;
     if (![self startButtons:&error])
         _status.text = [_status.text stringByAppendingFormat:@" (AirPods presses unavailable: %@)", error.localizedDescription];
+    [self ping];
     [self refresh];
 }
 
@@ -178,7 +319,10 @@
 }
 
 - (void)closeSocket {
-    if (_socket >= 0) close(_socket);
+    [_pingTimer invalidate];
+    _pingTimer = nil;
+    if (_reader) dispatch_source_cancel(_reader);  // closes the socket
+    _reader = nil;
     _socket = -1;
 }
 
@@ -203,7 +347,8 @@
 - (void)send:(NSDictionary *)payload {
     if (_socket < 0) return;
     NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
-    if (data) send(_socket, data.bytes, data.length, 0);
+    if (data && _address[_current].sin_family)
+        sendto(_socket, data.bytes, data.length, 0, (struct sockaddr *)&_address[_current], sizeof(_address[_current]));
 }
 
 #pragma mark - Motion

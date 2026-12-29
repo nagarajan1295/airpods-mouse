@@ -53,6 +53,8 @@ POLL_SECONDS = 0.05  # how often hotkeys are checked when no packets arrive
 # Absolute mode only: the app's Start/Recenter buttons are tapped while looking
 # at the iPad, so wait this long before taking the head direction as screen middle.
 RECENTER_DELAY_SECONDS = 2.0
+PHONE_IDLE_SECONDS = 5.0  # after this much silence another address may connect
+PING = b'{"cmd":"ping"}'  # the app asking which computers are reachable
 CURSOR_HISTORY_SECONDS = 1.5  # how much cursor history to keep for aiming clicks
 SETTINGS_FILE = Path(__file__).with_name("airpods_mouse_settings.json")
 SPEED_STEP = 1.25  # F6 / F7 change speed by this factor
@@ -357,12 +359,22 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
     locked_ip = allow
     deadline = time.monotonic() + seconds if seconds else None
 
+    last_heard = 0.0
+
     while deadline is None or time.monotonic() < deadline:
         _handle_hotkeys(hotkeys, receiver)
+        if locked_ip and not allow and time.monotonic() - last_heard > PHONE_IDLE_SECONDS:
+            locked_ip = None  # the phone may come back with a different address
+            log.info("Phone stopped sending")
         try:
             data, (ip, _port) = sock.recvfrom(MAX_PACKET_BYTES + 1)
         except (socket.timeout, ConnectionResetError):
             continue  # nothing arrived (Windows also raises reset for UDP)
+
+        if data == PING:  # answered without connecting
+            if allow is None or ip == allow:
+                sock.sendto(json.dumps({"pong": socket.gethostname()}).encode(), (ip, _port))
+            continue
 
         if locked_ip is None:
             locked_ip = ip
@@ -370,6 +382,7 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         if ip != locked_ip:
             log.debug("Ignored packet from %s", ip)
             continue
+        last_heard = time.monotonic()
 
         try:
             message = parse_packet(data)
