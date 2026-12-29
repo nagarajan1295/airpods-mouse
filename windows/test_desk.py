@@ -157,3 +157,18 @@ def test_follow_scroll_style_stops_when_head_stops():
     head.mouse.wheel.clear()
     head.look(pitch=14)
     assert head.mouse.wheel == []
+
+
+def test_an_unfinished_calibration_never_leaves_the_cursor_stuck():
+    for leave in ("f9", "timeout"):
+        head = calibrated()
+        head.look()
+        head.rx.calibrate_step()
+        stuck = head.look(20, 0)
+        if leave == "f9":
+            head.look()
+            head.rx.recenter()
+        else:
+            head.look(seconds=31)
+        assert head.rx._step is None
+        assert head.look(20, 0) != stuck

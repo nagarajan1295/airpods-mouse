@@ -122,6 +122,7 @@ class DeskReceiver(Receiver):
         self._step: int | None = None  # calibration step in progress
         self._new: dict[str, float] = {}
         self._new_centre = (0, 0)
+        self._step_t = 0.0  # when F3 was last pressed
         self._flick = ShoulderFlick()
         self._swap_tilt = swap_tilt
         self._settle_until = 0.0
@@ -149,11 +150,18 @@ class DeskReceiver(Receiver):
 
     # ----- keys -----
 
+    def _cancel_calibration(self) -> None:
+        """Leave an unfinished F3 run; the previous calibration stays in use."""
+        if self._step is not None:
+            self._step = None
+            log.info("Calibration cancelled: keeping the previous one")
+
     def recenter(self) -> None:
         """F9: the way you're holding your head now means the calibrated centre."""
         sample = self._last_sample
         if sample is None:
             return
+        self._cancel_calibration()
         self._zero = sample
         self._center_roll = sample.roll
         self._smooth = self._held = (0.0, 0.0)
@@ -164,6 +172,7 @@ class DeskReceiver(Receiver):
         log.info("Recentered")
 
     def toggle_scroll(self) -> None:
+        self._cancel_calibration()
         super().toggle_scroll()
         if self._last_sample is not None:
             self._scroll_zero = self._last_sample.pitch  # level = however you look now
@@ -211,6 +220,7 @@ class DeskReceiver(Receiver):
         if sample is None:
             log.info("No head data yet: tap Start in the iPhone app first")
             return
+        self._step_t = sample.t
         if self._step is None:
             self.scrolling = False
             self._new_centre = self._mouse.position()
@@ -233,7 +243,7 @@ class DeskReceiver(Receiver):
         if self._step < len(STEPS):
             name = STEPS[self._step]
             self._mouse.move(*self._target(name))
-            log.info("Look at the cursor (%s), hold still, press F3", name)
+            log.info("Look at the cursor (%s), hold still, press F3 (F9 cancels)", name)
             return
         self.cal = replace(self.cal, cx=self._new_centre[0], cy=self._new_centre[1], **self._new)
         self._step = None
@@ -290,7 +300,9 @@ class DeskReceiver(Receiver):
         if self._zero is None:
             self._zero = sample
         if self._step is not None:
-            return  # calibrating: the cursor is the target, don't move it
+            if sample.t - self._step_t <= 30.0:
+                return  # calibrating: the cursor is the target, don't move it
+            self._cancel_calibration()
         button = self._flick.step(sample)
         if self._flick.start is not None:
             if self._frozen is None:
