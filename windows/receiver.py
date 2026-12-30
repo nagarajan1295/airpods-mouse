@@ -44,6 +44,7 @@ from head_mapper import (
     step_gestures,
     step_mapper,
     step_relative,
+    wrap_degrees,
 )
 from mouse_win import VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse, shift_held
 from protocol import MAX_PACKET_BYTES, Command, ProtocolError, Setting, parse_packet
@@ -57,6 +58,7 @@ PHONE_IDLE_SECONDS = 5.0  # after this much silence another address may connect
 PING = b'{"cmd":"ping"}'  # the app asking which computers are reachable
 PING_START = PING[:-1]  # newer apps add their pairing key
 PAIRED_FILE = Path(__file__).with_name("paired_phone.json")
+REPORT_SECONDS = 5.0
 CURSOR_HISTORY_SECONDS = 1.5  # how much cursor history to keep for aiming clicks
 SETTINGS_FILE = Path(__file__).with_name("airpods_mouse_settings.json")
 SPEED_STEP = 1.25  # F6 / F7 change speed by this factor
@@ -206,6 +208,9 @@ class Receiver:
 
     def apply_setting(self, name: str, value: float) -> None:
         pass  # only the calibrated mode has app sliders
+
+    def cursor(self) -> tuple[int, int]:
+        return self._mouse.position()
 
     def status(self) -> dict:
         return {"scrolling": self.scrolling, "paused": self.paused}
@@ -426,6 +431,8 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
             sock.sendto(json.dumps({"clicked": button}).encode(), phone[0])
 
     receiver.on_click = clicked
+    seen: list = []  # (yaw, pitch) of recent head readings, for the log
+    report_at = time.monotonic() + REPORT_SECONDS
 
     while deadline is None or time.monotonic() < deadline:
         _handle_hotkeys(hotkeys, receiver)
@@ -466,6 +473,26 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
             log.warning("Ignored bad packet from %s: %s", ip, exc)
             continue
         receiver.handle(message)
+        if isinstance(message, Sample):
+            seen.append((message.yaw, message.pitch))
+        if time.monotonic() >= report_at:
+            report_at = time.monotonic() + REPORT_SECONDS
+            log_motion(seen, receiver)
+            seen.clear()
+
+
+def log_motion(seen: list, receiver: Receiver) -> None:
+    """One line saying whether head data is arriving and what the PC does with it."""
+    if not seen:
+        log.info("Phone is connected but sent NO head motion: check the AirPods are in your "
+                 "ears, connected to the phone, and Motion access is allowed")
+        return
+    yaws = [wrap_degrees(yaw - seen[0][0]) for yaw, _ in seen]
+    pitches = [pitch for _, pitch in seen]
+    log.info("Head motion: %d readings, turned %.0f and nodded %.0f degrees, %s, cursor %s",
+             len(seen), max(yaws) - min(yaws), max(pitches) - min(pitches),
+             "PAUSED" if receiver.paused else "scroll mode" if receiver.scrolling else "mouse mode",
+             receiver.cursor())
 
 
 def build_receiver(args: argparse.Namespace, mouse) -> Receiver:
