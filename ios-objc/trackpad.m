@@ -2,6 +2,7 @@
 // finger (precise when slow, far when fast), scrolling coasts after you let go,
 // a click is felt, and three fingers drag.
 #import "trackpad.h"
+#import "applecurve.h"
 #import <QuartzCore/QuartzCore.h>
 
 typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
@@ -13,7 +14,9 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
     NSTimeInterval _began, _lastMove;
     CGPoint _moveRest, _scrollRest, _velocity;  // unsent fractions; scroll speed in points/s
     TwoFinger _two;
-    BOOL _dragging;
+    BOOL _dragging, _holding;
+    CGPoint _start;  // where the first finger landed
+    CGFloat _away;  // furthest it has been from there
     NSTimer *_hold;
     CADisplayLink *_coast;
     UIImpactFeedbackGenerator *_click, *_grab;
@@ -63,6 +66,8 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
     if (!_touches.count) {
         _most = 0;
         _travel = 0;
+        _away = 0;
+        _start = [touches.anyObject locationInView:self];
         _two = Undecided;
         _velocity = CGPointZero;
         _began = _lastMove = event.timestamp;
@@ -74,9 +79,18 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
     if (_touches.count == 2) _spread = [self spreadNow];
 }
 
-// One finger resting still picks up whatever is under the pointer.
+// A resting finger either picks up what is under the pointer, or starts holdAction.
+// Fingers wobble, so what matters is how far it got, not how much it jittered.
 - (void)held {
-    if (_touches.count == 1 && _most == 1 && _travel < 8) [self drag:YES];
+    if (_touches.count != 1 || _most != 1 || _away >= 14) return;
+    if (!self.holdAction) {
+        [self drag:YES];
+        return;
+    }
+    _holding = YES;
+    [_grab impactOccurred];
+    self.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.25];
+    self.holdAction(YES);
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -90,8 +104,12 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
     _lastMove = event.timestamp;
     CGFloat distance = hypot(d.x, d.y);
     _travel += distance;
+    if (_holding) return;  // the phone is the pointer now
     if (_touches.count < _most) return;  // lifting one of several shouldn't jump the pointer
-    if (_travel > 8) [_hold invalidate];
+    CGPoint at = [touches.anyObject locationInView:self];
+    if (_touches.count == 1) _away = MAX(_away, hypot(at.x - _start.x, at.y - _start.y));
+    if (_away >= 14) [_hold invalidate];
+    if (_most == 1 && !_dragging && _away < 4) return;  // a wobble, not a movement
 
     if (_touches.count == 1) {
         [self move:d speed:distance / dt];
@@ -123,7 +141,11 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
     [_touches minusSet:touches];
     if (_touches.count) return;
     [_hold invalidate];
-    if (_dragging) {
+    if (_holding) {
+        _holding = NO;
+        self.backgroundColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.18];
+        self.holdAction(NO);
+    } else if (_dragging) {
         [self drag:NO];
     } else if (!cancelled && _travel < 10 && now - _began < 0.3) {
         if (_most > 2) return;
@@ -146,11 +168,13 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
 
 #pragma mark - Pointer and scrolling
 
-// Gain rises smoothly from 0.9 (fine aiming) to 4.5 (crossing screens).
+// Apple's published acceleration curve. An iPhone has about 153 points to the
+// inch, and the curve is defined for a 400 counts-per-inch mouse.
 - (void)move:(CGPoint)d speed:(CGFloat)speed {
     float chosen = [NSUserDefaults.standardUserDefaults floatForKey:@"padSpeed"];
-    CGFloat t = MAX(0, MIN(1, (speed - 40) / 1100));
-    CGFloat gain = (chosen > 0 ? chosen : 1) * (0.9 + 3.6 * t * t * (3 - 2 * t));
+    double slider = chosen > 0 ? chosen : 1;
+    double counts = 400.0 / 153.0, velocity = MAX(speed * counts / 67.0, 0.05);
+    double gain = counts * AppleGain(AppleCurve(MIN(3, MAX(0.125, 0.6875 * slider * slider))), velocity);
     _moveRest.x += d.x * gain;
     _moveRest.y += d.y * gain;
     int dx = (int)_moveRest.x, dy = (int)_moveRest.y;

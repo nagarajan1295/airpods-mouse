@@ -66,7 +66,8 @@ static NSArray<NSString *> *SliderNames(void) {
     RemoteView *_remote;
     UIView *_homePage;
     CMMotionManager *_phone;
-    BOOL _holdingToPoint;
+    BOOL _holdingToPoint, _pointStarted;
+    double _pointYaw, _pointPitch, _pointRestX, _pointRestY;
     NSTimer *_volumePoll;
     UIStackView *_controls;
     UISwitch *_autoSwitch;
@@ -224,10 +225,10 @@ static NSArray<NSString *> *SliderNames(void) {
 #pragma mark - Rotation
 
 // Everything turns with the phone except the pointer, where aiming depends on
-// how it is held; while "Hold to point" is down the screen stays as it is.
+// how it is held, and the presenter.
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    if (_tabs.selectedSegmentIndex == TabPointer) return UIInterfaceOrientationMaskPortrait;
-    if (_holdingToPoint) return 1 << self.view.window.windowScene.interfaceOrientation;
+    Tab tab = _tabs.selectedSegmentIndex;
+    if (tab == TabPointer || tab == TabPresent) return UIInterfaceOrientationMaskPortrait;
     return UIInterfaceOrientationMaskAllButUpsideDown;
 }
 
@@ -295,15 +296,34 @@ static NSArray<NSString *> *SliderNames(void) {
 
 - (void)phoneMoved:(CMDeviceMotion *)data {
     Tab tab = _tabs.selectedSegmentIndex;
-    if (!data || !(tab == TabPointer || (tab == TabPresent && _holdingToPoint))) return;
+    if (!data) return;
     CMAttitude *a = data.attitude;
+    if (tab == TabPresent && _holdingToPoint) [self pointBy:a];
+    if (tab != TabPointer) return;
     [self send:@{@"t" : @(data.timestamp), @"yaw" : @(a.yaw), @"pitch" : @(a.pitch), @"roll" : @(a.roll),
                  @"src" : @"phone"}];
 }
 
+// While presenting, the cursor carries on from where it is: no calibration, so
+// it works from anywhere in the room.
+- (void)pointBy:(CMAttitude *)a {
+    if (_pointStarted) {
+        double turn = remainder(a.yaw - _pointYaw, 2 * M_PI), tip = a.pitch - _pointPitch;
+        _pointRestX -= turn * 180 / M_PI * 35;  // pixels per degree
+        _pointRestY -= tip * 180 / M_PI * 35;
+        int dx = (int)_pointRestX, dy = (int)_pointRestY;
+        _pointRestX -= dx;
+        _pointRestY -= dy;
+        if (dx || dy) [self send:@{@"move" : @[ @(dx), @(dy) ]}];
+    }
+    _pointStarted = YES;
+    _pointYaw = a.yaw;
+    _pointPitch = a.pitch;
+}
+
 - (void)point:(BOOL)held {
     _holdingToPoint = held;
-    [self rotationRulesChanged];
+    _pointStarted = NO;
     if (held) [self startPhoneMotion];
 }
 
@@ -424,6 +444,8 @@ static NSString *const kDownload =
 #pragma mark - Gesture options
 
 - (UIStackView *)row:(NSString *)title with:(UIView *)control {
+    [control setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                             forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[ [self label:title], control ]];
     row.alignment = UIStackViewAlignmentCenter;
     row.spacing = 8;

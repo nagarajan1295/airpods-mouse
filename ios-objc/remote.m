@@ -11,8 +11,8 @@
     NSMutableArray<UIButton *> *_mods;  // Ctrl, Alt, Shift, Win
     NSMutableArray<UILabel *> *_notes;
     UISlider *_speed;
-    UISwitch *_volumeScrolls;
-    UIStackView *_present;  // buttons and pad: stacked, or side by side in landscape
+    UISegmentedControl *_volumeChoice;
+    UIButton *_grab;
     UILabel *_padHint;
 }
 
@@ -133,6 +133,7 @@
 }
 
 - (void)showTab:(Tab)tab {
+    [self setGrabbed:NO];
     for (NSUInteger i = 0; i < _pages.count; i++) _pages[i].hidden = (NSInteger)i + 1 != tab;
     [self endEditing:YES];
 }
@@ -156,10 +157,27 @@
         _padHint,
         speedRow,
         [self pad],
-        [self row:@[ [self button:@"Left" sends:@{@"button" : @"left"}],
+        [self row:@[ [self button:@"Left" sends:@{@"button" : @"left"}], [self grabButton],
                      [self button:@"Right" sends:@{@"button" : @"right"}] ]],
     ]];
 }
+
+// Holds the left button down until tapped again, for moving windows.
+- (UIButton *)grabButton {
+    _grab = [self button:@"Grab"];
+    [_grab addTarget:self action:@selector(grabTapped) forControlEvents:UIControlEventTouchUpInside];
+    return _grab;
+}
+
+- (void)setGrabbed:(BOOL)on {
+    if (_grab.selected == on) return;
+    _grab.selected = on;
+    [_grab setTitle:on ? @"Drop" : @"Grab" forState:UIControlStateNormal];
+    _grab.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:on ? 0.55 : 0.15];
+    if (self.send) self.send(@{@"button" : @"left", @"down" : @(on)});
+}
+
+- (void)grabTapped { [self setGrabbed:!_grab.selected]; }
 
 - (void)speedChanged {
     [NSUserDefaults.standardUserDefaults setFloat:_speed.value forKey:@"padSpeed"];
@@ -168,17 +186,13 @@
 #pragma mark - Pointer and presenter
 
 - (void)buildPointer {
-    _volumeScrolls = [UISwitch new];
-    _volumeScrolls.on = [NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"];
-    [_volumeScrolls addTarget:self action:@selector(volumeChoice) forControlEvents:UIControlEventValueChanged];
-    UIStackView *volumeRow = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self hint:@"Volume buttons scroll (off: up = left click, down = right click)"], _volumeScrolls
-    ]];
-    volumeRow.alignment = UIStackViewAlignmentCenter;
-    volumeRow.spacing = 10;
+    _volumeChoice = [[UISegmentedControl alloc] initWithItems:@[ @"Volume: click", @"Volume: scroll" ]];
+    _volumeChoice.selectedSegmentIndex = [NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"];
+    [_volumeChoice addTarget:self action:@selector(volumeChoice) forControlEvents:UIControlEventValueChanged];
     [self addPage:@[
         [self hint:@"Hold the phone flat, screen up, top end pointing at the monitor, and aim it like a remote."],
-        volumeRow,
+        _volumeChoice,
+        [self hint:@"Click: volume up is left click, volume down is right click."],
         [self note],
         [self row:@[ [self button:@"Left click" sends:@{@"cmd" : @"left_click"}],
                      [self button:@"Right click" sends:@{@"cmd" : @"right_click"}] ]],
@@ -191,53 +205,36 @@
 }
 
 - (void)volumeChoice {
-    [NSUserDefaults.standardUserDefaults setBool:_volumeScrolls.on forKey:@"volumeScrolls"];
+    [NSUserDefaults.standardUserDefaults setBool:_volumeChoice.selectedSegmentIndex == 1 forKey:@"volumeScrolls"];
+}
+
+// In landscape the pad needs the room the instructions take.
+- (void)layoutSubviews {
+    CGSize size = self.window.bounds.size;  // not ours, which the keyboard squashes
+    _padHint.hidden = size.width > size.height;
+    [super layoutSubviews];
 }
 
 - (void)buildPresenter {
     UIButton *next = [self button:@"Next slide" sends:@{@"key" : @"right"}];
-    [next.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
-    NSLayoutConstraint *tall = [next.heightAnchor constraintEqualToConstant:100];
-    tall.priority = UILayoutPriorityDefaultHigh;  // gives way in landscape
-    tall.active = YES;
-    UIButton *point = [self button:@"Hold to point with the phone"];
-    [point addTarget:self action:@selector(pointDown) forControlEvents:UIControlEventTouchDown];
-    [point addTarget:self action:@selector(pointUp)
-        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[
+    [next.heightAnchor constraintEqualToConstant:96].active = YES;
+    TrackpadView *pad = [self pad];
+    __weak RemoteView *weakSelf = self;
+    pad.holdAction = ^(BOOL held) { if (weakSelf.pointing) weakSelf.pointing(held); };
+    [self addFilledPage:@[
         next,
         [self button:@"Previous slide" sends:@{@"key" : @"left"}],
         [self row:@[ [self button:@"Start show" sends:@{@"key" : @"show_start"}],
-                     [self button:@"From here" sends:@{@"key" : @"show_here"}],
-                     [self button:@"End" sends:@{@"key" : @"esc"}] ]],
+                     [self button:@"From here" sends:@{@"key" : @"show_here"}] ]],
+        [self button:@"Esc: end the show" sends:@{@"key" : @"esc"}],
         [self row:@[ [self button:@"Laser" sends:@{@"key" : @"laser"}],
-                     [self button:@"Black" sends:@{@"key" : @"black_screen"}],
-                     [self button:@"Click" sends:@{@"button" : @"left"}] ]],
-        point,
+                     [self button:@"Black screen" sends:@{@"key" : @"black_screen"}] ]],
+        [self hint:@"Pad: tap to click, slide to move. Rest your finger until it turns red, then "
+                    "move the phone to point."],
+        pad,
+        [self note],
     ]];
-    buttons.axis = UILayoutConstraintAxisVertical;
-    buttons.spacing = 8;
-    UIStackView *below = [[UIStackView alloc] initWithArrangedSubviews:@[ [self pad], [self note] ]];
-    below.axis = UILayoutConstraintAxisVertical;
-    below.spacing = 6;
-    _present = [[UIStackView alloc] initWithArrangedSubviews:@[ buttons, below ]];
-    _present.axis = UILayoutConstraintAxisVertical;
-    _present.spacing = 8;
-    [self addFilledPage:@[ _present ]];
 }
-
-- (void)layoutSubviews {
-    // the window's shape, not ours, which the keyboard squashes
-    CGSize size = self.window.bounds.size;
-    BOOL wide = size.width > size.height;
-    _padHint.hidden = wide;
-    _present.axis = wide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
-    _present.distribution = wide ? UIStackViewDistributionFillEqually : UIStackViewDistributionFill;
-    [super layoutSubviews];
-}
-
-- (void)pointDown { if (self.pointing) self.pointing(YES); }
-- (void)pointUp { if (self.pointing) self.pointing(NO); }
 
 #pragma mark - Keyboard
 

@@ -42,8 +42,8 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "1.9",
-    "CFBundleVersion": "10",
+    "CFBundleShortVersionString": "2.0",
+    "CFBundleVersion": "11",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
@@ -68,7 +68,7 @@ def icon(size):
     return data.getvalue()
 
 
-NOTES = "Landscape on every tab except the Pointer."
+NOTES = "Apple pointer curve, Grab button, hold-to-point on the presenter pad, fixes."
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),
