@@ -7,7 +7,9 @@ SideStore / Sideloadly.
 """
 
 import argparse
+import datetime
 import io
+import json
 import plistlib
 import subprocess
 import zipfile
@@ -40,8 +42,8 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "1.4",
-    "CFBundleVersion": "5",
+    "CFBundleShortVersionString": "1.5",
+    "CFBundleVersion": "6",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
@@ -64,6 +66,7 @@ def icon(size):
     return data.getvalue()
 
 
+NOTES = "Update button and LiveContainer source."
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),
@@ -77,3 +80,29 @@ with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
         info.compress_type = zipfile.ZIP_DEFLATED
         z.writestr(info, data)
 print(f"Built {ipa} ({ipa.stat().st_size} bytes)")
+
+# The source file LiveContainer (and the app's update button) reads; commit it
+# after publishing the release it points at.
+REPO = "nagarajan1295/airpods-mouse"
+RAW = f"https://raw.githubusercontent.com/{REPO}/main"
+source = {
+    "name": "AirPods Mouse",
+    "identifier": "com.nagarajan1295.airpodsmouse.source",
+    "iconURL": f"{RAW}/icon/icon.png",
+    "apps": [{
+        "name": "AirPods Mouse",
+        "bundleIdentifier": plist["CFBundleIdentifier"],
+        "developerName": "nagarajan1295, based on dolamquan/airpods-mouse",
+        "localizedDescription": "Move a Windows mouse with AirPods head tracking.",
+        "iconURL": f"{RAW}/icon/icon.png",
+        "versions": [{
+            "version": plist["CFBundleShortVersionString"],
+            "buildNumber": plist["CFBundleVersion"],
+            "date": datetime.date.today().isoformat() + "T00:00:00Z",
+            "localizedDescription": NOTES,
+            "downloadURL": f"https://github.com/{REPO}/releases/latest/download/AirPodsMouse.ipa",
+            "size": ipa.stat().st_size,
+        }],
+    }],
+}
+(HERE.parent / "apps.json").write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")

@@ -53,6 +53,8 @@ static NSArray<NSString *> *SliderNames(void) {
     UISwitch *_flickSwitch, *_snapSwitch;
     CMDeviceMotionSensorLocation _sensor;
     BOOL _restart;
+    UIButton *_updateButton;
+    NSString *_newVersion;
     UIStackView *_controls;
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
@@ -158,6 +160,8 @@ static NSArray<NSString *> *SliderNames(void) {
     _angles = [self label:@"Yaw —   Pitch —   Roll —"];
     _lastClick = [self label:@"Last click: none yet"];
     UIStackView *options = [self buildOptions];
+    _updateButton = [self button:@"Check for update" action:@selector(updateTapped)];
+    [self checkForUpdate:NO];
     UILabel *help = [self label:@"Turn your head to move the cursor.\n"
                                  "A quick dip toward a shoulder clicks that side.\n"
                                  "Press or swipe an AirPod stem for the actions above.\n"
@@ -169,7 +173,7 @@ static NSArray<NSString *> *SliderNames(void) {
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         title, heading, _list, _addButton, autoRow, _startButton, _recenterButton, _scrollButton, _calibrateButton,
         _pauseButton, clicks, _controls,
-        _headphones, _status, _angles, _lastClick, options, help
+        _headphones, _status, _angles, _lastClick, options, help, _updateButton
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 12;
@@ -194,6 +198,71 @@ static NSArray<NSString *> *SliderNames(void) {
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
     ]];
     [self refresh];
+}
+
+#pragma mark - Updates
+
+static NSString *const kSource = @"https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/apps.json";
+static NSString *const kDownload =
+    @"https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa";
+
+- (NSString *)version {
+    return NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"0";
+}
+
+// Reads the same source file LiveContainer does and compares version numbers.
+- (void)checkForUpdate:(BOOL)aloud {
+    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:kSource]
+                                             cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                         timeoutInterval:15];
+    __weak MouseController *weakSelf = self;
+    [[NSURLSession.sharedSession dataTaskWithRequest:request
+                                   completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        id latest = nil;
+        if ([json isKindOfClass:NSDictionary.class])
+            latest = [[[json[@"apps"] firstObject][@"versions"] firstObject] objectForKey:@"version"];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf found:latest aloud:aloud]; });
+    }] resume];
+}
+
+- (void)found:(NSString *)latest aloud:(BOOL)aloud {
+    if (![latest isKindOfClass:NSString.class]) {
+        if (aloud) [self tell:@"Couldn't check" message:@"No answer from GitHub. Try again with internet access."];
+        return;
+    }
+    BOOL newer = [latest compare:[self version] options:NSNumericSearch] == NSOrderedDescending;
+    _newVersion = newer ? latest : nil;
+    [_updateButton setTitle:newer ? [NSString stringWithFormat:@"Update to %@ available", latest]
+                                  : [NSString stringWithFormat:@"Version %@ is up to date", [self version]]
+                   forState:UIControlStateNormal];
+    if (newer && aloud) [self offerUpdate];
+}
+
+- (void)updateTapped {
+    if (_newVersion) [self offerUpdate];
+    else [self checkForUpdate:YES];
+}
+
+// LiveContainer won't install while an app is running inside it, so hand over.
+- (void)offerUpdate {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"Version %@ is available", _newVersion]
+                         message:@"Close this app and reopen LiveContainer. Then either tap Install in Sources, "
+                                  "or use Install from URL with the copied link."
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Copy link" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIPasteboard.generalPasteboard.string = kDownload;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Later" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)tell:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - Gesture options
