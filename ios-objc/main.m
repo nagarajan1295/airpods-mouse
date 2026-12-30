@@ -70,7 +70,8 @@ static NSArray<NSString *> *SliderNames(void) {
     CMMotionManager *_phone;
     BOOL _holdingToPoint, _pointStarted;
     double _pointYaw, _pointPitch, _pointRestX, _pointRestY;
-    NSTimer *_volumePoll;
+    NSTimer *_volumePoll, *_glide;
+    float _glideLeft;  // wheel travel still to be sent
     UIStackView *_controls;
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
@@ -585,7 +586,7 @@ static NSString *const kDownload =
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(volumeNoticed)
                                                name:@"SystemVolumeDidChange" object:nil];
     [UIApplication.sharedApplication beginReceivingRemoteControlEvents];
-    _volumePoll = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(volumeChanged)
+    _volumePoll = [NSTimer scheduledTimerWithTimeInterval:0.03 target:self selector:@selector(volumeChanged)
                                                  userInfo:nil repeats:YES];
     [self resetVolume];
 }
@@ -630,6 +631,9 @@ static NSString *const kDownload =
     _watchingVolume = NO;
     [_volumePoll invalidate];
     _volumePoll = nil;
+    [_glide invalidate];
+    _glide = nil;
+    _glideLeft = 0;
     [NSNotificationCenter.defaultCenter removeObserver:self name:@"SystemVolumeDidChange" object:nil];
     [self setVolume:_volumeBefore];
 }
@@ -644,8 +648,12 @@ static NSString *const kDownload =
 
 // One volume button press (1/16) is three wheel notches.
 - (void)scrollByVolume:(float)change {
-    int amount = (int)lroundf(MAX(-960, MIN(960, change * 5760)));
-    [self send:@{@"scroll" : @(amount)}];
+    float amount = MAX(-960, MIN(960, change * 5760));
+    if (amount * _glideLeft < 0) _glideLeft = 0;  // turned back: drop what was left
+    _glideLeft += amount;
+    if (!_glide)
+        _glide = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 target:self selector:@selector(glide)
+                                                userInfo:nil repeats:YES];
     NSString *note = change > 0 ? @"Crown / volume: scroll up" : @"Crown / volume: scroll down";
     _lastClick.text = note;
     [_remote showNote:note];
@@ -653,8 +661,21 @@ static NSString *const kDownload =
     // pause unless it is close to running out of room.
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resetVolume) object:nil];
     float volume = _lastVolume;
-    if (volume > 0.85f || volume < 0.15f) [self resetVolume];
-    else [self performSelector:@selector(resetVolume) withObject:nil afterDelay:0.6];
+    if (volume > 0.92f || volume < 0.08f) [self resetVolume];
+    else [self performSelector:@selector(resetVolume) withObject:nil afterDelay:2.5];
+}
+
+// Each crown step arrives as a jump; send it as many small wheel movements.
+- (void)glide {
+    int step = (int)lroundf(_glideLeft * 0.18f);
+    if (!step) step = _glideLeft > 0 ? 4 : -4;
+    if (fabsf(_glideLeft) <= 4) {
+        step = (int)lroundf(_glideLeft);
+        [_glide invalidate];
+        _glide = nil;
+    }
+    _glideLeft -= step;
+    if (step) [self send:@{@"scroll" : @(step)}];
 }
 
 - (void)volumeChanged {
