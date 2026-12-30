@@ -35,7 +35,10 @@ def embed(host: Path, watch: Path, team: str, out: Path) -> str:
     """Writes the combined app to `out`; returns the identifier it must be installed as."""
     with zipfile.ZipFile(host) as hz, zipfile.ZipFile(watch) as wz, zipfile.ZipFile(out, "w") as oz:
         root = app_root(hz.namelist())
-        ident = plistlib.loads(hz.read(root + "Info.plist"))["CFBundleIdentifier"]
+        app = plistlib.loads(hz.read(root + "Info.plist"))
+        ident = app["CFBundleIdentifier"]
+        # iOS expects a watch app to carry the same version as the app it arrives in
+        versions = {k: app[k] for k in ("CFBundleShortVersionString", "CFBundleVersion") if k in app}
         installed = ident if ident.endswith("." + team) else f"{ident}.{team}"  # as iloader renames it
         for info in hz.infolist():
             if not info.filename.startswith(root + "Watch/"):  # replaces any watch app it had
@@ -48,7 +51,7 @@ def embed(host: Path, watch: Path, team: str, out: Path) -> str:
             rest = info.filename[found.end():]
             if rest == "Info.plist":
                 data = patched(data, CFBundleIdentifier=installed + ".watchkitapp",
-                               WKCompanionAppBundleIdentifier=installed)
+                               WKCompanionAppBundleIdentifier=installed, **versions)
             info.filename = root + "Watch/Watch.app/" + rest
             oz.writestr(info, data)
     return installed
