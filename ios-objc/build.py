@@ -42,8 +42,8 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "2.1",
-    "CFBundleVersion": "12",
+    "CFBundleShortVersionString": "2.2",
+    "CFBundleVersion": "13",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
@@ -68,7 +68,7 @@ def icon(size):
     return data.getvalue()
 
 
-NOTES = "Tap-then-drag on the trackpad, Hold to drag on the Pointer tab."
+NOTES = "Watch Digital Crown and volume buttons scroll while scroll mode is on."
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),

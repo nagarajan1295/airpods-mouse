@@ -34,6 +34,8 @@ static NSArray<NSString *> *SliderNames(void) {
 
 @interface MouseController ()
 - (void)volumeSettled;
+- (void)resetVolume;
+- (void)scrollByVolume:(float)change;
 - (void)rotationRulesChanged;
 @end
 
@@ -600,7 +602,7 @@ static NSString *const kDownload =
 }
 
 - (void)resetVolume {
-    if (!_watchingVolume || !(_swipeSwitch.on || _tabs.selectedSegmentIndex != TabHome)) return;
+    if (!_watchingVolume || !(_swipeSwitch.on || _scrolling || _tabs.selectedSegmentIndex != TabHome)) return;
     _resettingVolume = fabsf(_lastVolume - 0.5f) > 0.01f;
     [self setVolume:0.5f];
     __weak MouseController *weakSelf = self;
@@ -640,6 +642,21 @@ static NSString *const kDownload =
     dispatch_async(dispatch_get_main_queue(), ^{ [self volumeChanged]; });
 }
 
+// One volume button press (1/16) is three wheel notches.
+- (void)scrollByVolume:(float)change {
+    int amount = (int)lroundf(MAX(-960, MIN(960, change * 5760)));
+    [self send:@{@"scroll" : @(amount)}];
+    NSString *note = change > 0 ? @"Crown / volume: scroll up" : @"Crown / volume: scroll down";
+    _lastClick.text = note;
+    [_remote showNote:note];
+    // Recentring while the crown is still turning would fight it, so wait for a
+    // pause unless it is close to running out of room.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(resetVolume) object:nil];
+    float volume = _lastVolume;
+    if (volume > 0.85f || volume < 0.15f) [self resetVolume];
+    else [self performSelector:@selector(resetVolume) withObject:nil afterDelay:0.6];
+}
+
 - (void)volumeChanged {
     if (!_watchingVolume) return;
     float volume = AVAudioSession.sharedInstance.outputVolume;
@@ -648,6 +665,12 @@ static NSString *const kDownload =
     if (_resettingVolume && fabsf(volume - 0.5f) < 0.03f) { _resettingVolume = NO; return; }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     Tab tab = _tabs.selectedSegmentIndex;
+    // In scroll mode the watch's Digital Crown (or the volume buttons) scrolls. The
+    // crown moves the volume in small steps, so scroll by how far it went.
+    if (_scrolling && tab != TabPresent) {
+        if (fabsf(change) >= 0.004f) [self scrollByVolume:change];
+        return;
+    }
     if ((tab == TabHome && !_swipeSwitch.on) || fabsf(change) < 0.01f || now - _lastSwipe < 0.15) return;
     _lastSwipe = now;
     BOOL buffer = _scrolling && _bufferSwitch.on;
@@ -780,7 +803,9 @@ static NSString *const kDownload =
         _sliders[i].value = i == 1 ? log2(n.doubleValue) : n.doubleValue;
         [self sliderMoved:_sliders[i]];
     }
+    BOOL wasScrolling = _scrolling;
     _scrolling = [reply[@"scrolling"] boolValue];
+    if (_scrolling && !wasScrolling) [self resetVolume];  // room to turn both ways
     _paused = [reply[@"paused"] boolValue];
     _calibrating = [reply[@"calibrating"] boolValue];
     [self refresh];

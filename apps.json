@@ -11,12 +11,12 @@
       "iconURL": "https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/icon/icon.png",
       "versions": [
         {
-          "version": "2.1",
-          "buildNumber": "12",
+          "version": "2.2",
+          "buildNumber": "13",
           "date": "2026-12-30T00:00:00Z",
-          "localizedDescription": "Tap-then-drag on the trackpad, Hold to drag on the Pointer tab.",
+          "localizedDescription": "Watch Digital Crown and volume buttons scroll while scroll mode is on.",
           "downloadURL": "https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa",
-          "size": 162001
+          "size": 162488
         }
       ]
     }
