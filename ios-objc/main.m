@@ -24,6 +24,10 @@ static NSArray<NSString *> *GestureDefaults(void) {
     return @[ @"left_click", @"right_click", @"toggle_scroll", @"double_click", @"toggle_scroll" ];
 }
 
+static NSArray<NSString *> *SliderNames(void) {
+    return @[ @"sensitivity", @"scroll_speed", @"buffer", @"assist", @"flick_angle", @"flick_speed" ];
+}
+
 @interface MouseController : UIViewController <CMHeadphoneMotionManagerDelegate>
 @end
 
@@ -44,8 +48,11 @@ static NSArray<NSString *> *GestureDefaults(void) {
     UIStackView *_list;
     UIButton *_addButton;
     UIButton *_scrollButton, *_calibrateButton;
-    UISlider *_sliders[3];  // sensitivity, scroll speed (log2), buffer
-    UILabel *_sliderLabels[3];
+    UISlider *_sliders[6];  // see SliderNames
+    UILabel *_sliderLabels[6];
+    UISwitch *_flickSwitch, *_snapSwitch;
+    CMDeviceMotionSensorLocation _sensor;
+    BOOL _restart;
     UIStackView *_controls;
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
@@ -105,11 +112,21 @@ static NSArray<NSString *> *GestureDefaults(void) {
     _scrollButton = [self button:@"Scroll mode (F4)" action:@selector(toggleScroll)];
     _calibrateButton = [self button:@"Calibrate (F3)" action:@selector(calibrate)];
     _feedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
-    NSArray *ranges = @[ @[ @0.4, @3, @1 ], @[ @(log2(0.1)), @(log2(10)), @0 ], @[ @1, @20, @5 ] ];
+    NSArray *ranges = @[ @[ @0.4, @3, @1 ], @[ @(log2(0.1)), @(log2(10)), @0 ], @[ @1, @20, @5 ],
+                         @[ @0, @80, @30 ], @[ @8, @28, @14 ], @[ @15, @90, @40 ] ];
     _controls = [UIStackView new];
     _controls.axis = UILayoutConstraintAxisVertical;
     _controls.spacing = 6;
-    for (int i = 0; i < 3; i++) {
+    _flickSwitch = [UISwitch new];
+    _flickSwitch.on = YES;
+    _snapSwitch = [UISwitch new];
+    for (UISwitch *each in @[ _flickSwitch, _snapSwitch ])
+        [each addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+    for (int i = 0; i < 6; i++) {
+        if (i == 3) {
+            [_controls addArrangedSubview:[self row:@"Head dip to a shoulder clicks" with:_flickSwitch]];
+            [_controls addArrangedSubview:[self row:@"A near miss clicks the nearest button" with:_snapSwitch]];
+        }
         _sliderLabels[i] = [self label:@""];
         _sliders[i] = [UISlider new];
         _sliders[i].minimumValue = [ranges[i][0] floatValue];
@@ -371,7 +388,6 @@ static NSArray<NSString *> *GestureDefaults(void) {
         view.hidden = !_running;
     [_scrollButton setTitle:_scrolling ? @"Scroll mode: ON (F4)" : @"Scroll mode (F4)" forState:UIControlStateNormal];
     [_calibrateButton setTitle:_calibrating ? @"Capture this spot (F3)" : @"Calibrate (F3)" forState:UIControlStateNormal];
-    _addButton.hidden = _running;  // addresses are looked up at Start
     [self showComputers];
 }
 
@@ -429,16 +445,25 @@ static NSArray<NSString *> *GestureDefaults(void) {
 
 - (void)sliderMoved:(UISlider *)slider {
     float v = slider.value;
-    NSString *text = slider.tag == 0 ? [NSString stringWithFormat:@"Cursor speed %.2fx", v]
-                     : slider.tag == 1 ? [NSString stringWithFormat:@"Scroll speed %.2fx", pow(2, v)]
-                                       : [NSString stringWithFormat:@"Scroll buffer %.0f°", v];
+    NSString *text = @[
+        [NSString stringWithFormat:@"Cursor speed %.2fx", v],
+        [NSString stringWithFormat:@"Scroll speed %.2fx", pow(2, v)],
+        [NSString stringWithFormat:@"Scroll buffer %.0f°", v],
+        v < 1 ? @"Click assist: off" : [NSString stringWithFormat:@"Click assist: holds within %.0f pixels", v],
+        [NSString stringWithFormat:@"Head dip: %.0f° far (lower = easier)", v],
+        [NSString stringWithFormat:@"Head dip: %.0f°/s quick (lower = easier)", v],
+    ][slider.tag];
     _sliderLabels[slider.tag].text = text;
 }
 
 - (void)sliderReleased:(UISlider *)slider {
-    NSArray *names = @[ @"sensitivity", @"scroll_speed", @"buffer" ];
-    double value = slider.tag == 1 ? pow(2, slider.value) : slider.tag == 2 ? round(slider.value) : slider.value;
-    [self send:@{@"set" : names[slider.tag], @"value" : @(value)}];
+    double v = slider.value;
+    double value = slider.tag == 1 ? pow(2, v) : slider.tag == 0 ? v : round(v);
+    [self send:@{@"set" : SliderNames()[slider.tag], @"value" : @(value)}];
+}
+
+- (void)switchChanged:(UISwitch *)toggle {
+    [self send:@{@"set" : toggle == _flickSwitch ? @"flick" : @"snap", @"value" : @(toggle.on ? 1 : 0)}];
 }
 
 - (void)autoChanged {
@@ -447,9 +472,10 @@ static NSArray<NSString *> *GestureDefaults(void) {
 
 // The selected computer's own settings, so the sliders show what it is using.
 - (void)showStatus:(NSDictionary *)reply {
-    NSArray *names = @[ @"sensitivity", @"scroll_speed", @"buffer" ];
-    for (int i = 0; i < 3; i++) {
-        NSNumber *n = reply[names[i]];
+    if (reply[@"flick"]) [_flickSwitch setOn:[reply[@"flick"] boolValue] animated:NO];
+    if (reply[@"snap"]) [_snapSwitch setOn:[reply[@"snap"] boolValue] animated:NO];
+    for (int i = 0; i < 6; i++) {
+        NSNumber *n = reply[SliderNames()[i]];
         if (![n isKindOfClass:NSNumber.class] || _sliders[i].isTracking) continue;
         _sliders[i].value = i == 1 ? log2(n.doubleValue) : n.doubleValue;
         [self sliderMoved:_sliders[i]];
@@ -474,11 +500,23 @@ static NSArray<NSString *> *GestureDefaults(void) {
 
 - (void)addComputer {
     if (_computers.count >= 16) return;
-    [self edit:-1];
+    [self editAndResume:-1];
 }
 
 - (void)holdComputer:(UILongPressGestureRecognizer *)press {
-    if (press.state == UIGestureRecognizerStateBegan && !_running) [self edit:press.view.tag];
+    if (press.state == UIGestureRecognizerStateBegan) [self editAndResume:press.view.tag];
+}
+
+// Addresses are looked up at Start, so editing stops the stream until you finish.
+- (void)editAndResume:(NSInteger)i {
+    _restart = _running;
+    if (_running) [self stop];
+    [self edit:i];
+}
+
+- (void)resume {
+    if (_restart) [self start];
+    _restart = NO;
 }
 
 - (void)edit:(NSInteger)i {
@@ -499,12 +537,16 @@ static NSArray<NSString *> *GestureDefaults(void) {
     __weak UIAlertController *weakAlert = alert;
     [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [weakSelf save:weakAlert.textFields at:i];
+        [weakSelf resume];
     }]];
     if (i >= 0)
         [alert addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             [weakSelf remove:i];
+            [weakSelf resume];
         }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        [weakSelf resume];
+    }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -563,7 +605,7 @@ static NSArray<NSString *> *GestureDefaults(void) {
 }
 
 - (void)readReplies {
-    char buffer[512];
+    char buffer[1024];
     struct sockaddr_in from;
     socklen_t length = sizeof(from);
     ssize_t size = recvfrom(_socket, buffer, sizeof(buffer), 0, (struct sockaddr *)&from, &length);
@@ -689,6 +731,14 @@ static NSArray<NSString *> *GestureDefaults(void) {
     _angles.text = [NSString stringWithFormat:@"Yaw %.1f°   Pitch %.1f°   Roll %.1f°",
                                               a.yaw * deg, a.pitch * deg, a.roll * deg];
     [self detectTap:data];
+    if (data.sensorLocation != _sensor) {
+        _sensor = data.sensorLocation;
+        _headphones.text = _sensor == CMDeviceMotionSensorLocationHeadphoneLeft
+            ? @"Motion and taps come from your LEFT AirPod"
+            : _sensor == CMDeviceMotionSensorLocationHeadphoneRight
+                ? @"Motion and taps come from your RIGHT AirPod"
+                : @"AirPods head tracking connected";
+    }
 }
 
 - (void)headphoneMotionManagerDidConnect:(CMHeadphoneMotionManager *)manager {
@@ -696,7 +746,7 @@ static NSArray<NSString *> *GestureDefaults(void) {
 }
 
 - (void)headphoneMotionManagerDidDisconnect:(CMHeadphoneMotionManager *)manager {
-    dispatch_async(dispatch_get_main_queue(), ^{ self->_headphones.text = @"Waiting for AirPods…"; });
+    dispatch_async(dispatch_get_main_queue(), ^{ self->_sensor = CMDeviceMotionSensorLocationDefault; self->_headphones.text = @"Waiting for AirPods…"; });
 }
 
 #pragma mark - AirPods stem presses

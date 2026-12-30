@@ -274,14 +274,22 @@ class Receiver:
             log.info("Ignored %s click while paused", button)
             return
         # Aim at where the cursor last rested, not where squeezing the stem nudged it.
-        aim = rest_position(list(self._history), self._clock())
+        aim = self._aim()
         if aim is not None and aim != self._mouse.position():
             self._mouse.move(*aim)
         for _ in range(count):
             self._mouse.click(button)
+        self._after_click(aim)
         self.on_click(button)
         log.info("%s %s at %s", button, "double-click" if count == 2 else "click",
                  aim or "current position")
+
+    def _aim(self) -> tuple[int, int] | None:
+        """Where a press was meant to land, if that differs from the cursor."""
+        return rest_position(list(self._history), self._clock())
+
+    def _after_click(self, aim: tuple[int, int] | None) -> None:
+        pass
 
     def _remember_cursor(self) -> None:
         now = self._clock()

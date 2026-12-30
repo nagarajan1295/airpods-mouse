@@ -15,8 +15,10 @@ import logging
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from assist import ClickAssist
 from head_mapper import LEFT, RIGHT, GestureState, RelativeConfig, RelativeState, Sample, wrap_degrees
 from receiver import Receiver
+from snap import nearest_clickable
 
 log = logging.getLogger("airpods-mouse")
 
@@ -43,6 +45,11 @@ class Calibration:
     scroll_style: str = "tilt"  # "tilt": keeps scrolling; "follow": moves as the head moves
     scroll_level: float | None = None  # head pitch that means "don't scroll", set by F9
     scroll_buffer: float = 5.0  # degrees either side of level with no scrolling (Shift+F6/F7)
+    assist: float = 30.0  # hold radius in pixels once the cursor rests; 0 = off
+    snap: bool = False  # move a near miss onto the nearest button
+    flick: bool = True  # quick shoulder dips click
+    flick_angle: float = 14.0  # how far the head must dip, degrees
+    flick_speed: float = 40.0  # how fast it must start, degrees per second
 
 
 class ShoulderFlick:
@@ -129,6 +136,8 @@ class DeskReceiver(Receiver):
         self._new_centre = (0, 0)
         self._step_t = 0.0  # when F3 was last pressed
         self._flick = ShoulderFlick()
+        self._assist = ClickAssist()
+        self._find_button = nearest_clickable
         self._swap_tilt = swap_tilt
         self._settle_until = 0.0
         self._recent: list[tuple[float, tuple[int, int]]] = []  # for undoing flick drift
@@ -167,6 +176,7 @@ class DeskReceiver(Receiver):
         if sample is None:
             return
         self._cancel_calibration()
+        self._assist.reset()
         if self.scrolling:
             # only the scroll level changes; the cursor alignment is left alone
             self._scroll_zero = self.cal.scroll_level = sample.pitch
@@ -186,6 +196,7 @@ class DeskReceiver(Receiver):
     def toggle_scroll(self) -> None:
         self._cancel_calibration()
         super().toggle_scroll()
+        self._assist.reset()
         if self._last_sample is not None:
             # the level saved with F9, or failing that however you're looking now
             saved = self.cal.scroll_level
@@ -218,19 +229,36 @@ class DeskReceiver(Receiver):
             log.info("Cursor sensitivity %.2fx", self.cal.sensitivity)
         self._save()
 
+    # app setting -> (saved field, lowest, highest); switches arrive as 0 or 1
+    SETTINGS = {"sensitivity": ("sensitivity", 0.4, 3.0), "scroll_speed": ("scroll_speed", 0.1, 10.0),
+                "buffer": ("scroll_buffer", 1.0, 20.0), "assist": ("assist", 0.0, 80.0),
+                "snap": ("snap", 0, 1), "flick": ("flick", 0, 1),
+                "flick_angle": ("flick_angle", 8.0, 28.0), "flick_speed": ("flick_speed", 15.0, 90.0)}
+
     def apply_setting(self, name: str, value: float) -> None:
-        """The sliders in the app."""
-        low, high, field = {"sensitivity": (0.4, 3.0, "sensitivity"),
-                            "scroll_speed": (0.1, 10.0, "scroll_speed"),
-                            "buffer": (1.0, 20.0, "scroll_buffer")}[name]
-        setattr(self.cal, field, min(high, max(low, value)))
-        log.info("%s set to %.2f from the phone", name, getattr(self.cal, field))
+        """The sliders and switches in the app."""
+        field, low, high = self.SETTINGS[name]
+        value = min(high, max(low, value))
+        setattr(self.cal, field, bool(value) if name in ("snap", "flick") else value)
+        log.info("%s set to %s from the phone", name, getattr(self.cal, field))
         self._save()
 
     def status(self) -> dict:
-        return {**super().status(), "sensitivity": self.cal.sensitivity,
-                "scroll_speed": self.cal.scroll_speed, "buffer": self.cal.scroll_buffer,
-                "calibrating": self._step is not None}
+        return {**super().status(), "calibrating": self._step is not None,
+                **{name: getattr(self.cal, field) for name, (field, _, _) in self.SETTINGS.items()}}
+
+    def _aim(self) -> tuple[int, int] | None:
+        aim = None
+        if self._last_sample is not None and self.cal.assist > 0 and not self.scrolling:
+            aim = self._assist.aim(self._last_sample.t)
+        aim = aim or super()._aim()
+        if self.cal.snap:
+            aim = self._find_button(*(aim or self._mouse.position())) or aim
+        return aim
+
+    def _after_click(self, aim: tuple[int, int] | None) -> None:
+        if self._last_sample is not None and not self.scrolling:
+            self._assist.clicked(self._last_sample.t, aim or self._mouse.position())
 
     def adjust_buffer(self, degrees: float) -> None:
         """Shift+F6/F7: narrow or widen the no-scroll zone."""
@@ -342,7 +370,12 @@ class DeskReceiver(Receiver):
             if sample.t - self._step_t <= 30.0:
                 return  # calibrating: the cursor is the target, don't move it
             self._cancel_calibration()
-        button = self._flick.step(sample)
+        button = None
+        if self.cal.flick:
+            self._flick.REACH, self._flick.SPEED = self.cal.flick_angle, self.cal.flick_speed
+            button = self._flick.step(sample)
+        else:
+            self._flick = ShoulderFlick()
         if self._flick.start is not None:
             if self._frozen is None:
                 # go back to where the cursor was just before the head started to dip
@@ -359,8 +392,11 @@ class DeskReceiver(Receiver):
             if button is not None and not self.paused:
                 if self._swap_tilt:
                     button = LEFT if button == RIGHT else RIGHT
+                if self.cal.snap:
+                    where = self._find_button(*where) or where
                 if not self.scrolling:
                     self._mouse.move(*where)
+                    self._assist.clicked(sample.t, where)
                 self._mouse.click(button)
                 self.on_click(button)
                 log.info("%s click (shoulder flick)", button)
@@ -372,6 +408,7 @@ class DeskReceiver(Receiver):
         target = self._cursor_for(sample)
         if self.paused:
             return
+        target = self._assist.update(sample.t, target, self.cal.assist)
         if target != self._mouse.position():
             self._mouse.move(*target)
         self._remember_cursor()

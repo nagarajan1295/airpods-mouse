@@ -247,7 +247,7 @@ def test_pings_are_answered_without_connecting():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as phone:
         phone.settimeout(1)
         phone.sendto(receiver_module.PING, server.getsockname())
-        assert json.loads(phone.recv(200))["pong"] == socket.gethostname()
+        assert json.loads(phone.recv(1024))["pong"] == socket.gethostname()
     thread.join()
     server.close()
     assert head.rx._last_sample is None
@@ -288,3 +288,56 @@ def test_swipes_change_the_setting_for_the_current_mode():
     head.rx.handle(parse_packet(b'{"cmd":"slower"}'))
     head.rx.handle(parse_packet(b'{"cmd":"wider"}'))
     assert head.rx.cal.scroll_speed == 0.8 and head.rx.cal.scroll_buffer == 6
+
+
+def test_cursor_holds_still_once_it_rests_and_lets_go_for_a_real_movement():
+    from assist import ClickAssist
+
+    assist, t = ClickAssist(), 0.0
+    for _ in range(20):
+        t += 0.04
+        assert assist.update(t, (500, 500), 30) == (500, 500)
+    assert assist.update(t + 0.04, (520, 510), 30) == (500, 500)  # a wobble
+    moved = assist.update(t + 0.08, (700, 500), 30)
+    assert 500 < moved[0] < 700  # glides rather than jumps
+    for i in range(20):
+        moved = assist.update(t + 0.12 + i * 0.04, (700, 500), 30)
+    assert moved == (700, 500)
+
+
+def test_press_lands_where_the_cursor_rested_before_the_nudge():
+    from assist import ClickAssist
+
+    assist, t = ClickAssist(), 0.0
+    for _ in range(20):
+        t += 0.04
+        assist.update(t, (500, 500), 30)
+    for _ in range(6):  # squeezing the stem drags the head away
+        t += 0.04
+        assist.update(t, (600, 540), 30)
+    assert assist.aim(t) == (500, 500)
+    assert assist.aim(t + 2) is None
+
+
+def test_near_miss_moves_to_the_button_but_a_button_is_left_alone():
+    from types import SimpleNamespace as NS
+
+    from snap import nearest_clickable
+
+    def probe(x, y):
+        close = x >= 100
+        return NS(CurrentControlType=50000 if close else 50033,
+                  CurrentBoundingRectangle=NS(left=100, top=0, right=146, bottom=30))
+
+    assert nearest_clickable(90, 15, probe) == (123, 15)
+    assert nearest_clickable(110, 15, probe) is None
+    assert nearest_clickable(20, 15, probe) is None
+
+
+def test_flicks_can_be_switched_off_and_settings_are_reported():
+    head = Head()
+    head.look()
+    head.rx.apply_setting("flick", 0)
+    head.rx.apply_setting("flick_angle", 99)
+    status = head.rx.status()
+    assert status["flick"] is False and status["flick_angle"] == 28.0 and status["assist"] == 30.0

@@ -22,7 +22,9 @@ COMMANDS = frozenset({
     "toggle_scroll", "calibrate",  # app buttons
     "faster", "slower", "wider", "narrower",  # AirPods swipes
 })
-SETTINGS = frozenset({"sensitivity", "scroll_speed", "buffer"})  # app sliders
+# app sliders and switches
+SETTINGS = frozenset({"sensitivity", "scroll_speed", "buffer", "assist", "snap",
+                      "flick", "flick_angle", "flick_speed"})
 
 
 class ProtocolError(ValueError):
