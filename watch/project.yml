@@ -1,0 +1,36 @@
+name: WristMouse
+options:
+  bundleIdPrefix: io.github.wristmouse
+targets:
+  Phone:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources: [Phone]
+    info:
+      path: Phone/Info.plist
+      properties:
+        CFBundleDisplayName: Wrist Test
+        UILaunchScreen: {}
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: io.github.wristmouse
+    dependencies:
+      - target: Watch
+  Watch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "8.0"
+    sources: [Watch]
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Wrist Test
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: io.github.wristmouse
+        WKBackgroundModes: [self-care]
+        NSMotionUsageDescription: Moves the PC pointer with your wrist.
+        NSLocalNetworkUsageDescription: Sends wrist motion to your PC.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: io.github.wristmouse.watchkitapp
