@@ -119,11 +119,14 @@ class DeskReceiver(Receiver):
         super().__init__(*args)
         # A relative config keeps the base class from auto-recentering on resume.
         self._relative_cfg = self._relative_cfg or RelativeConfig()
-        self._path = path
+        self._path = self._airpods_path = path
+        self._source = "airpods"
+        self._zeros: dict[str, Sample | None] = {}
         screen = (self._mapper_cfg.screen_w, self._mapper_cfg.screen_h)
         self.cal = self._load() or default_calibration(screen)
         if scroll_dead_zone is not None:
             self.cal.scroll_buffer = scroll_dead_zone
+        self._profiles: dict[str, Calibration] = {}
         self._past: tuple[bool, float] | None = None  # (upwards, since when)
         self._zero: Sample | None = None  # head pose that means "centre"
         self._scroll_zero = 0.0
@@ -153,6 +156,31 @@ class DeskReceiver(Receiver):
         except (OSError, ValueError, TypeError) as exc:
             log.warning("Ignoring unreadable calibration %s: %s", self._path, exc)
             return None
+
+    def use_source(self, name: str) -> None:
+        """AirPods and the iPhone each keep their own calibration and centre."""
+        if name == self._source:
+            return
+        self._cancel_calibration()
+        self._zeros[self._source] = self._zero
+        self._source = name
+        path = self._airpods_path
+        if path is not None and name == "phone":
+            path = path.with_name(path.stem + "_phone.json")
+        self._path = path
+        screen = (self._mapper_cfg.screen_w, self._mapper_cfg.screen_h)
+        fallback = default_calibration(screen)
+        fallback.flick = name != "phone"  # twisting the wrist shouldn't click
+        previous = self._profiles.get(name)
+        self._profiles["phone" if name == "airpods" else "airpods"] = self.cal
+        self.cal = previous or self._load() or fallback
+        self._zero = self._zeros.get(name)
+        self._last_sample, self._center_roll = None, None
+        self._smooth = self._held = (0.0, 0.0)
+        self._frozen, self._settle_until, self._scroll_t, self._past = None, 0.0, None, None
+        self._flick = ShoulderFlick()
+        self._assist.reset()
+        log.info("Pointing with the %s", "iPhone" if name == "phone" else "AirPods")
 
     def _save(self) -> None:
         if self._path is None:

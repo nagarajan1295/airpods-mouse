@@ -8,6 +8,38 @@ import sys
 
 from head_mapper import LEFT
 
+_CTRL, _SHIFT, _ALT, _WIN = 0x11, 0x10, 0x12, 0x5B
+# name -> keys held together
+KEYS = {
+    "enter": (0x0D,), "esc": (0x1B,), "backspace": (0x08,), "tab": (0x09,), "space": (0x20,),
+    "left": (0x25,), "up": (0x26,), "right": (0x27,), "down": (0x28,),
+    "copy": (_CTRL, 0x43), "paste": (_CTRL, 0x56), "cut": (_CTRL, 0x58), "undo": (_CTRL, 0x5A),
+    "redo": (_CTRL, 0x59), "select_all": (_CTRL, 0x41), "save": (_CTRL, 0x53),
+    "find": (_CTRL, 0x46), "new_tab": (_CTRL, 0x54), "close_tab": (_CTRL, 0x57),
+    "back": (_ALT, 0x25), "switch_app": (_ALT, 0x09), "desktop": (_WIN, 0x44),
+    "start_menu": (_WIN,), "play_pause": (0xB3,), "volume_up": (0xAF,),
+    "volume_down": (0xAE,), "mute": (0xAD,),
+    # PowerPoint
+    "show_start": (0x74,), "show_here": (_SHIFT, 0x74), "black_screen": (0x42,),
+    "laser": (_CTRL, 0x4C),
+}
+_EXTENDED = {0x25, 0x26, 0x27, 0x28, _WIN}
+
+
+class _KeyboardInput(ctypes.Structure):
+    _fields_ = [("vk", ctypes.wintypes.WORD), ("scan", ctypes.wintypes.WORD),
+                ("flags", ctypes.wintypes.DWORD), ("time", ctypes.wintypes.DWORD),
+                ("extra", ctypes.c_size_t)]
+
+
+class _InputUnion(ctypes.Union):
+    # the padding makes the union as large as Windows' mouse variant
+    _fields_ = [("keyboard", _KeyboardInput), ("pad", ctypes.c_byte * 32)]
+
+
+class _Input(ctypes.Structure):
+    _fields_ = [("type", ctypes.wintypes.DWORD), ("u", _InputUnion)]
+
 VK_F2 = 0x71
 VK_F3 = 0x72
 VK_F4 = 0x73
@@ -62,6 +94,25 @@ class WindowsMouse:
         """Turn the mouse wheel; 120 is one notch, positive scrolls up."""
         self._u.mouse_event(0x0800, 0, 0, int(amount), 0)  # MOUSEEVENTF_WHEEL
 
+    def button(self, button: str, down: bool) -> None:
+        pair = (_LEFTDOWN, _LEFTUP) if button == LEFT else (_RIGHTDOWN, _RIGHTUP)
+        self._u.mouse_event(pair[0] if down else pair[1], 0, 0, 0, 0)
+
+    def key(self, name: str) -> None:
+        keys = KEYS[name]
+        for vk in keys:
+            self._u.keybd_event(vk, 0, 1 if vk in _EXTENDED else 0, 0)
+        for vk in reversed(keys):
+            self._u.keybd_event(vk, 0, (1 if vk in _EXTENDED else 0) | 2, 0)  # 2 = key up
+
+    def type_text(self, text: str) -> None:
+        units = text.replace("\n", "\r").encode("utf-16-le")
+        for i in range(0, len(units), 2):
+            code = int.from_bytes(units[i:i + 2], "little")
+            for flags in (0x0004, 0x0006):  # unicode down, unicode up
+                event = _Input(1, _InputUnion(keyboard=_KeyboardInput(0, code, flags, 0, 0)))
+                self._u.SendInput(1, ctypes.byref(event), ctypes.sizeof(event))
+
     def click(self, button: str) -> None:
         down, up = (_LEFTDOWN, _LEFTUP) if button == LEFT else (_RIGHTDOWN, _RIGHTUP)
         self._u.mouse_event(down, 0, 0, 0, 0)
@@ -94,6 +145,15 @@ class PrintMouse:
 
     def click(self, button: str) -> None:
         print(f"CLICK {button}")
+
+    def button(self, button: str, down: bool) -> None:
+        print(f"BUTTON {button} {'down' if down else 'up'}")
+
+    def key(self, name: str) -> None:
+        print(f"KEY {name}")
+
+    def type_text(self, text: str) -> None:
+        print(f"TYPE {len(text)} characters")
 
 
 def shift_held() -> bool:

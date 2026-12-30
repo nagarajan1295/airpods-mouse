@@ -8,6 +8,7 @@
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#import "remote.h"
 
 // What a press or tap can do, and what each one does until changed.
 static NSArray<NSString *> *ActionIds(void) {
@@ -56,6 +57,11 @@ static NSArray<NSString *> *SliderNames(void) {
     UIButton *_updateButton;
     NSString *_newVersion;
     BOOL _refused[16];
+    UISegmentedControl *_tabs;
+    RemoteView *_remote;
+    UIView *_homePage;
+    CMMotionManager *_phone;
+    BOOL _holdingToPoint;
     UIStackView *_controls;
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
@@ -191,10 +197,12 @@ static NSArray<NSString *> *SliderNames(void) {
     scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:scroll];
     [scroll addSubview:stack];
+    _homePage = scroll;
+    [self buildTabs];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     UILayoutGuide *content = scroll.contentLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:_tabs.bottomAnchor constant:8],
         [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
         [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
@@ -205,6 +213,72 @@ static NSArray<NSString *> *SliderNames(void) {
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
     ]];
     [self refresh];
+}
+
+#pragma mark - Tabs
+
+- (void)buildTabs {
+    _phone = [CMMotionManager new];
+    _tabs = [[UISegmentedControl alloc] initWithItems:@[ @"Home", @"Trackpad", @"Pointer", @"Present", @"Keys" ]];
+    _tabs.selectedSegmentIndex = TabHome;
+    [_tabs addTarget:self action:@selector(tabChanged) forControlEvents:UIControlEventValueChanged];
+    _remote = [RemoteView new];
+    __weak MouseController *weakSelf = self;
+    _remote.send = ^(NSDictionary *message) { [weakSelf send:message]; };
+    _remote.pointing = ^(BOOL held) { [weakSelf point:held]; };
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    for (UIView *view in @[ _tabs, _remote ]) {
+        view.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:view];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [_tabs.topAnchor constraintEqualToAnchor:safe.topAnchor constant:6],
+        [_tabs.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:10],
+        [_tabs.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-10],
+        [_remote.topAnchor constraintEqualToAnchor:_tabs.bottomAnchor constant:8],
+        [_remote.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
+        [_remote.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [_remote.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+    ]];
+    [_remote showTab:TabHome];
+    _remote.hidden = YES;
+}
+
+- (void)tabChanged {
+    Tab tab = _tabs.selectedSegmentIndex;
+    _holdingToPoint = NO;
+    _homePage.hidden = tab != TabHome;
+    _remote.hidden = tab == TabHome;
+    [_remote showTab:tab];
+    if (tab != TabHome && !_running) [self start];
+    if (tab == TabPointer) [self startPhoneMotion];
+    if (tab != TabHome && !_running)
+        [self tell:@"Not connected" message:@"Add your computer on the Home tab, then tap Start."];
+    [self resetVolume];
+}
+
+// Left running once started, so the phone's sense of "straight ahead" stays put.
+- (void)startPhoneMotion {
+    if (!_running || _phone.isDeviceMotionActive || !_phone.isDeviceMotionAvailable) return;
+    _phone.deviceMotionUpdateInterval = 1.0 / 50;
+    __weak MouseController *weakSelf = self;
+    [_phone startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
+                                withHandler:^(CMDeviceMotion *data, NSError *error) {
+                                    [weakSelf phoneMoved:data];
+                                }];
+}
+
+- (void)phoneMoved:(CMDeviceMotion *)data {
+    Tab tab = _tabs.selectedSegmentIndex;
+    if (!data || !(tab == TabPointer || (tab == TabPresent && _holdingToPoint))) return;
+    CMAttitude *a = data.attitude;
+    [self send:@{@"t" : @(data.timestamp), @"yaw" : @(a.yaw), @"pitch" : @(a.pitch), @"roll" : @(a.roll),
+                 @"src" : @"phone"}];
+}
+
+- (void)point:(BOOL)held {
+    _holdingToPoint = held;
+    if (held) [self startPhoneMotion];
 }
 
 #pragma mark - Backup
@@ -470,7 +544,7 @@ static NSString *const kDownload =
 }
 
 - (void)resetVolume {
-    if (!_watchingVolume || !_swipeSwitch.on) return;
+    if (!_watchingVolume || !(_swipeSwitch.on || _tabs.selectedSegmentIndex != TabHome)) return;
     _resettingVolume = fabsf(_lastVolume - 0.5f) > 0.01f;
     [self setVolume:0.5f];
 }
@@ -493,12 +567,17 @@ static NSString *const kDownload =
     _lastVolume = volume;
     if (_resettingVolume && fabsf(volume - 0.5f) < 0.03f) { _resettingVolume = NO; return; }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (!_swipeSwitch.on || fabsf(change) < 0.01f || now - _lastSwipe < 0.15) return;
+    Tab tab = _tabs.selectedSegmentIndex;
+    if ((tab == TabHome && !_swipeSwitch.on) || fabsf(change) < 0.01f || now - _lastSwipe < 0.15) return;
     _lastSwipe = now;
     BOOL buffer = _scrolling && _bufferSwitch.on;
     NSString *command = change > 0 ? (buffer ? @"wider" : @"faster") : (buffer ? @"narrower" : @"slower");
-    [self send:@{@"cmd" : command}];
-    [self pingSoon];
+    if (tab == TabPresent) [self send:@{@"key" : change > 0 ? @"right" : @"left"}];
+    else if (tab != TabHome) [self send:@{@"scroll" : @(change > 0 ? 360 : -360)}];
+    else {
+        [self send:@{@"cmd" : command}];
+        [self pingSoon];
+    }
     __weak MouseController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 2 / 5), dispatch_get_main_queue(), ^{
         [weakSelf resetVolume];
@@ -764,7 +843,6 @@ static NSString *const kDownload =
 
 - (void)start {
     if (!_computers.count) { _status.text = @"Add a computer first"; return; }
-    if (!_motion.isDeviceMotionAvailable) { _status.text = @"Head tracking isn't available on this device"; return; }
     _socket = socket(AF_INET, SOCK_DGRAM, 0);
     if (_socket < 0) { _status.text = @"Network error"; return; }
 
@@ -792,7 +870,8 @@ static NSString *const kDownload =
     _paused = NO;
     _startedAt = NSProcessInfo.processInfo.systemUptime - 4;  // switch soon if it is silent
     _pingTimer = [NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(ping) userInfo:nil repeats:YES];
-    [self startMotion];
+    if (_motion.isDeviceMotionAvailable) [self startMotion];
+    else _headphones.text = @"AirPods head tracking isn't available; the other tabs still work";
     UIApplication.sharedApplication.idleTimerDisabled = YES;  // keep the screen awake
     _status.text = [@"Streaming to " stringByAppendingString:_computers[_current][@"name"]];
     NSError *error = nil;
@@ -805,6 +884,7 @@ static NSString *const kDownload =
 - (void)stop {
     [self stopButtons];
     [_motion stopDeviceMotionUpdates];
+    [_phone stopDeviceMotionUpdates];
     [self closeSocket];
     _running = NO;
     UIApplication.sharedApplication.idleTimerDisabled = NO;
@@ -859,7 +939,8 @@ static NSString *const kDownload =
     if (error) { _status.text = [@"Motion error: " stringByAppendingString:error.localizedDescription]; return; }
     if (!data) return;
     CMAttitude *a = data.attitude;
-    [self send:@{@"t" : @(data.timestamp), @"yaw" : @(a.yaw), @"pitch" : @(a.pitch), @"roll" : @(a.roll)}];
+    if (_tabs.selectedSegmentIndex == TabHome)
+        [self send:@{@"t" : @(data.timestamp), @"yaw" : @(a.yaw), @"pitch" : @(a.pitch), @"roll" : @(a.roll)}];
     double deg = 180.0 / M_PI;
     _angles.text = [NSString stringWithFormat:@"Yaw %.1f°   Pitch %.1f°   Roll %.1f°",
                                               a.yaw * deg, a.pitch * deg, a.roll * deg];

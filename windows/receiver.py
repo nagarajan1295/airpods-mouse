@@ -47,7 +47,8 @@ from head_mapper import (
     wrap_degrees,
 )
 from mouse_win import VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9, HotkeyWatcher, PrintMouse, WindowsMouse, shift_held
-from protocol import MAX_PACKET_BYTES, Command, ProtocolError, Setting, parse_packet
+from protocol import (MAX_PACKET_BYTES, Command, Input, PhoneSample, ProtocolError, Setting,
+                      parse_packet)
 
 DEFAULT_PORT = 5005
 POLL_SECONDS = 0.05  # how often hotkeys are checked when no packets arrive
@@ -183,6 +184,7 @@ class Receiver:
         self.scrolling = False
         self.on_click = lambda button: None  # tells the phone, so it can vibrate
         self.scroll_speed = 1.0
+        self._dragging: set[str] = set()
 
     def toggle_head_clicks(self) -> None:
         self._clicks_enabled = not self._clicks_enabled
@@ -199,12 +201,50 @@ class Receiver:
         log.info("Scroll mode %s (F4)", "on" if self.scrolling else "off")
 
     def handle(self, message: Sample | Command) -> None:
-        if isinstance(message, Setting):
+        if isinstance(message, Input):
+            self._handle_input(message)
+        elif isinstance(message, PhoneSample):
+            self.use_source("phone")
+            self._handle_sample(message.sample)
+        elif isinstance(message, Setting):
             self.apply_setting(message.name, message.value)
         elif isinstance(message, Command):
             self._handle_command(message.name)
         else:
+            self.use_source("airpods")
             self._handle_sample(message)
+
+    def use_source(self, name: str) -> None:
+        pass  # only the calibrated mode keeps a calibration per source
+
+    def _handle_input(self, message: Input) -> None:
+        if message.kind == "move":
+            x, y = self._mouse.position()
+            left, top, right, bottom = self._bounds
+            dx, dy = message.value
+            self._mouse.move(_clamp(x + dx, left, right), _clamp(y + dy, top, bottom))
+        elif message.kind == "scroll":
+            self._mouse.scroll(message.value)
+        elif message.kind == "button":
+            if message.down is None:
+                self._mouse.click(message.value)
+                self.on_click(message.value)
+            else:
+                self._mouse.button(message.value, message.down)
+                if message.down:
+                    self._dragging.add(message.value)
+                else:
+                    self._dragging.discard(message.value)
+        elif message.kind == "key":
+            self._mouse.key(message.value)
+        else:
+            self._mouse.type_text(message.value)
+
+    def release_buttons(self) -> None:
+        """Never leave a drag held down when the phone goes away."""
+        for button in list(self._dragging):
+            self._mouse.button(button, False)
+        self._dragging.clear()
 
     def apply_setting(self, name: str, value: float) -> None:
         pass  # only the calibrated mode has app sliders
@@ -439,6 +479,7 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         if locked_ip and not allow and time.monotonic() - last_heard > PHONE_IDLE_SECONDS:
             locked_ip = None  # the phone may come back with a different address
             log.info("Phone stopped sending")
+            receiver.release_buttons()
         try:
             data, (ip, _port) = sock.recvfrom(MAX_PACKET_BYTES + 1)
         except (socket.timeout, ConnectionResetError):
@@ -472,12 +513,16 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         except ProtocolError as exc:
             log.warning("Ignored bad packet from %s: %s", ip, exc)
             continue
+        if isinstance(message, Input) and pairing is not None and ip not in trusted:
+            continue  # typing and clicking need the pairing key, not just the address
         receiver.handle(message)
-        if isinstance(message, Sample):
-            seen.append((message.yaw, message.pitch))
+        head = message.sample if isinstance(message, PhoneSample) else message
+        if isinstance(head, Sample):
+            seen.append((head.yaw, head.pitch))
         if time.monotonic() >= report_at:
             report_at = time.monotonic() + REPORT_SECONDS
-            log_motion(seen, receiver)
+            if seen or not isinstance(message, Input):  # trackpad use has none
+                log_motion(seen, receiver)
             seen.clear()
 
 

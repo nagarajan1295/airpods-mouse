@@ -5,6 +5,10 @@ Each UDP packet is one small JSON object, either a head sample:
 or a command:
     {"cmd": "recenter"} | {"cmd": "pause"} | {"cmd": "resume"}
     {"cmd": "left_click"} | {"cmd": "right_click"} | {"cmd": "double_click"}
+or, from the trackpad, keyboard and presenter tabs:
+    {"move": [dx, dy]} | {"scroll": n} | {"button": "left", "down": true}
+    {"key": "copy"} | {"text": "hello"}
+A sample with "src": "phone" comes from the iPhone's own gyroscope.
 """
 
 from __future__ import annotations
@@ -27,6 +31,16 @@ SETTINGS = frozenset({"sensitivity", "scroll_speed", "buffer", "assist", "snap",
                       "flick", "flick_angle", "flick_speed"})
 
 
+KEY_NAMES = frozenset({
+    "enter", "esc", "backspace", "tab", "space", "left", "right", "up", "down",
+    "copy", "paste", "cut", "undo", "redo", "select_all", "save", "find",
+    "new_tab", "close_tab", "back", "switch_app", "desktop", "start_menu",
+    "play_pause", "volume_up", "volume_down", "mute",
+    "show_start", "show_here", "black_screen", "laser",
+})
+MAX_TEXT = 100
+
+
 class ProtocolError(ValueError):
     """Raised for any packet that isn't a valid sample or command."""
 
@@ -42,6 +56,45 @@ class Setting:
     value: float
 
 
+@dataclass(frozen=True)
+class Input:
+    """Direct mouse or keyboard input. Only accepted from the paired phone."""
+    kind: str  # "move", "scroll", "button", "key" or "text"
+    value: object
+    down: bool | None = None  # buttons: None is a whole click
+
+
+@dataclass(frozen=True)
+class PhoneSample:
+    sample: Sample
+
+
+def _input(obj: dict) -> Input | None:
+    if "move" in obj:
+        pair = obj["move"]
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ProtocolError("'move' must be [dx, dy]")
+        dx, dy = (_finite_number({"v": v}, "v") for v in pair)
+        return Input("move", (max(-2000, min(2000, round(dx))), max(-2000, min(2000, round(dy)))))
+    if "scroll" in obj:
+        return Input("scroll", max(-2400, min(2400, round(_finite_number(obj, "scroll")))))
+    if "button" in obj:
+        down = obj.get("down")
+        if obj["button"] not in ("left", "right") or down not in (None, True, False):
+            raise ProtocolError("unknown button")
+        return Input("button", obj["button"], down)
+    if "key" in obj:
+        if not isinstance(obj["key"], str) or obj["key"] not in KEY_NAMES:
+            raise ProtocolError(f"unknown key: {obj['key']!r}")
+        return Input("key", obj["key"])
+    if "text" in obj:
+        text = obj["text"]
+        if not isinstance(text, str) or len(text) > MAX_TEXT:
+            raise ProtocolError("'text' must be a short string")
+        return Input("text", text)
+    return None
+
+
 def _finite_number(obj: dict, key: str) -> float:
     value = obj.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -51,7 +104,7 @@ def _finite_number(obj: dict, key: str) -> float:
     return float(value)
 
 
-def parse_packet(data: bytes) -> Sample | Command | Setting:
+def parse_packet(data: bytes) -> Sample | Command | Setting | Input | PhoneSample:
     if len(data) > MAX_PACKET_BYTES:
         raise ProtocolError("packet too large")
     try:
@@ -72,9 +125,14 @@ def parse_packet(data: bytes) -> Sample | Command | Setting:
             raise ProtocolError(f"unknown command: {name!r}")
         return Command(name)
 
-    return Sample(
+    direct = _input(obj)
+    if direct is not None:
+        return direct
+
+    sample = Sample(
         t=_finite_number(obj, "t"),
         yaw=math.degrees(_finite_number(obj, "yaw")),
         pitch=math.degrees(_finite_number(obj, "pitch")),
         roll=math.degrees(_finite_number(obj, "roll")),
     )
+    return PhoneSample(sample) if obj.get("src") == "phone" else sample

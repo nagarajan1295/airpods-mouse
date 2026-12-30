@@ -341,3 +341,33 @@ def test_flicks_can_be_switched_off_and_settings_are_reported():
     head.rx.apply_setting("flick_angle", 99)
     status = head.rx.status()
     assert status["flick"] is False and status["flick_angle"] == 28.0 and status["assist"] == 30.0
+
+
+def test_phone_keeps_its_own_calibration_and_centre():
+    from protocol import PhoneSample, parse_packet
+
+    head = Head()
+    head.look()
+    airpods = head.rx.cal
+    message = parse_packet(b'{"t":1,"yaw":0.5,"pitch":0,"roll":0,"src":"phone"}')
+    assert isinstance(message, PhoneSample)
+    head.rx.handle(message)
+    assert head.rx.cal is not airpods and head.rx.cal.flick is False
+    head.rx.apply_setting("sensitivity", 2.0)
+    head.look()  # back on the AirPods
+    assert head.rx.cal is airpods and airpods.sensitivity == 1.0
+    head.rx.handle(message)
+    assert head.rx.cal.sensitivity == 2.0
+
+
+def test_every_key_is_mapped_and_bad_input_is_refused():
+    import pytest
+
+    from mouse_win import KEYS
+    from protocol import KEY_NAMES, Input, ProtocolError, parse_packet
+
+    assert set(KEYS) == KEY_NAMES
+    assert parse_packet(b'{"move":[3.4,-2]}') == Input("move", (3, -2))
+    for bad in (b'{"key":"format"}', b'{"move":[1]}', b'{"button":"middle"}', b'{"text":5}'):
+        with pytest.raises(ProtocolError):
+            parse_packet(bad)

@@ -11,12 +11,12 @@
       "iconURL": "https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/icon/icon.png",
       "versions": [
         {
-          "version": "1.6",
-          "buildNumber": "7",
+          "version": "1.7",
+          "buildNumber": "8",
           "date": "2026-12-29T00:00:00Z",
-          "localizedDescription": "Backup and restore of settings; says when the PC needs re-pairing.",
+          "localizedDescription": "Trackpad, phone pointer, presenter and keyboard tabs.",
           "downloadURL": "https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa",
-          "size": 137622
+          "size": 149886
         }
       ]
     }
