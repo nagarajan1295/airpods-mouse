@@ -77,7 +77,7 @@ static NSArray<NSString *> *SliderNames(void) {
     UIImpactFeedbackGenerator *_feedback;
     BOOL _scrolling, _calibrating;
     UIButton *_gestureButtons[5];
-    UISwitch *_swipeSwitch, *_bufferSwitch, *_tapSwitch;
+    UISwitch *_bufferSwitch, *_tapSwitch;
     UISlider *_tapSlider;
     UILabel *_tapLabel;
     MPVolumeView *_volumeView;
@@ -370,7 +370,6 @@ static NSArray<NSString *> *BackupKeys(void) {
     [self loadComputers];
     [self showActions];
     _autoSwitch.on = [d boolForKey:@"autoSwitch"];
-    _swipeSwitch.on = [d objectForKey:@"swipe"] ? [d boolForKey:@"swipe"] : YES;
     _bufferSwitch.on = [d boolForKey:@"swipeBuffer"];
     _tapSwitch.on = [d boolForKey:@"tap"];
     if ([d floatForKey:@"tapStrength"] > 0) _tapSlider.value = [d floatForKey:@"tapStrength"];
@@ -482,10 +481,8 @@ static NSString *const kDownload =
         [options addArrangedSubview:_gestureButtons[i]];
     }
     [self showActions];
-    _swipeSwitch = [self toggle:@"swipe" fallback:YES];
     _bufferSwitch = [self toggle:@"swipeBuffer" fallback:NO];
     _tapSwitch = [self toggle:@"tap" fallback:NO];
-    [options addArrangedSubview:[self row:@"Swipe changes speed (also the volume buttons)" with:_swipeSwitch]];
     [options addArrangedSubview:[self row:@"In scroll mode, swipe changes the buffer instead" with:_bufferSwitch]];
     [options addArrangedSubview:[self row:@"Double/triple tap an AirPod (experimental)" with:_tapSwitch]];
     _tapSlider = [UISlider new];
@@ -526,7 +523,6 @@ static NSString *const kDownload =
 
 - (void)optionsChanged {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    [d setBool:_swipeSwitch.on forKey:@"swipe"];
     [d setBool:_bufferSwitch.on forKey:@"swipeBuffer"];
     [d setBool:_tapSwitch.on forKey:@"tap"];
     [d setFloat:_tapSlider.value forKey:@"tapStrength"];
@@ -603,7 +599,7 @@ static NSString *const kDownload =
 }
 
 - (void)resetVolume {
-    if (!_watchingVolume || !(_swipeSwitch.on || _scrolling || _tabs.selectedSegmentIndex != TabHome)) return;
+    if (!_watchingVolume) return;
     _resettingVolume = fabsf(_lastVolume - 0.5f) > 0.01f;
     [self setVolume:0.5f];
     __weak MouseController *weakSelf = self;
@@ -686,34 +682,23 @@ static NSString *const kDownload =
     if (_resettingVolume && fabsf(volume - 0.5f) < 0.03f) { _resettingVolume = NO; return; }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     Tab tab = _tabs.selectedSegmentIndex;
-    // In scroll mode the watch's Digital Crown (or the volume buttons) scrolls. The
-    // crown moves the volume in small steps, so scroll by how far it went.
-    if (_scrolling && tab != TabPresent) {
+    // The crown (which only changes the volume) and the volume buttons scroll,
+    // whether or not head scroll mode is on. The crown moves in small steps.
+    BOOL clicks = tab == TabPointer && !_scrolling && ![NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"];
+    if (tab != TabPresent && !clicks) {
         if (fabsf(change) >= 0.004f) [self scrollByVolume:change];
         return;
     }
-    if ((tab == TabHome && !_swipeSwitch.on) || fabsf(change) < 0.01f || now - _lastSwipe < 0.15) return;
+    if (fabsf(change) < 0.01f || now - _lastSwipe < 0.15) return;
     _lastSwipe = now;
-    BOOL buffer = _scrolling && _bufferSwitch.on;
-    NSString *command = change > 0 ? (buffer ? @"wider" : @"faster") : (buffer ? @"narrower" : @"slower");
     BOOL up = change > 0;
     NSString *did;
     if (tab == TabPresent) {
         [self send:@{@"key" : up ? @"right" : @"left"}];
         did = up ? @"next slide" : @"previous slide";
-    } else if (tab == TabPointer && [NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"]) {
-        [self send:@{@"scroll" : @(up ? 360 : -360)}];
-        did = up ? @"scroll up" : @"scroll down";
-    } else if (tab == TabPointer) {
+    } else {
         [self send:@{@"cmd" : up ? @"left_click" : @"right_click"}];
         did = up ? @"left click" : @"right click";
-    } else if (tab != TabHome) {
-        [self send:@{@"scroll" : @(up ? 360 : -360)}];
-        did = up ? @"scroll up" : @"scroll down";
-    } else {
-        [self send:@{@"cmd" : command}];
-        [self pingSoon];
-        did = command;
     }
     NSString *note = [NSString stringWithFormat:@"Volume %@: %@", up ? @"up" : @"down", did];
     _lastClick.text = note;
@@ -730,7 +715,7 @@ static NSString *const kDownload =
     for (UIView *view in @[ _recenterButton, _scrollButton, _calibrateButton, _pauseButton, _leftButton, _rightButton,
                             _controls ])
         view.hidden = !_running;
-    [_scrollButton setTitle:_scrolling ? @"Scroll mode: ON (F4)" : @"Scroll mode (F4)" forState:UIControlStateNormal];
+    [_scrollButton setTitle:_scrolling ? @"Scroll mode: ON (F4)" : @"Scroll mode: OFF (F4)" forState:UIControlStateNormal];
     [_calibrateButton setTitle:_calibrating ? @"Capture this spot (F3)" : @"Calibrate (F3)" forState:UIControlStateNormal];
     [self showComputers];
 }
@@ -826,7 +811,11 @@ static NSString *const kDownload =
     }
     BOOL wasScrolling = _scrolling;
     _scrolling = [reply[@"scrolling"] boolValue];
-    if (_scrolling && !wasScrolling) [self resetVolume];  // room to turn both ways
+    if (_scrolling != wasScrolling) {
+        NSString *mode = _scrolling ? @"Scroll mode is on" : @"Scroll mode is off";
+        _lastClick.text = mode;
+        [_remote showNote:mode];
+    }
     _paused = [reply[@"paused"] boolValue];
     _calibrating = [reply[@"calibrating"] boolValue];
     [self refresh];

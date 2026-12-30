@@ -11,12 +11,12 @@
       "iconURL": "https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/icon/icon.png",
       "versions": [
         {
-          "version": "2.3",
-          "buildNumber": "14",
+          "version": "2.4",
+          "buildNumber": "15",
           "date": "2026-12-30T00:00:00Z",
-          "localizedDescription": "Smoother crown scrolling.",
+          "localizedDescription": "The watch crown always scrolls; scroll mode off is shown.",
           "downloadURL": "https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa",
-          "size": 162791
+          "size": 162376
         }
       ]
     }
