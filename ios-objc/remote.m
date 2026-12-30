@@ -64,6 +64,7 @@
     stack.spacing = 12;
     UIScrollView *page = [UIScrollView new];
     [page addSubview:stack];
+    page.delaysContentTouches = NO;
     page.alwaysBounceVertical = YES;  // so a swipe can always put the keyboard away
     page.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self addSubview:page];
@@ -152,7 +153,7 @@
     UIStackView *speedRow = [[UIStackView alloc] initWithArrangedSubviews:@[ speed, _speed ]];
     speedRow.spacing = 10;
     _padHint = [self hint:@"Tap: click. Two fingers: tap to right click, slide to scroll, pinch to zoom. "
-                    "Move a window: rest on its title bar until the pad turns blue, or drag with three fingers."];
+                    "Move a window: with the pointer on its title bar, tap, then touch again and slide."];
     [self addFilledPage:@[
         _padHint,
         speedRow,
@@ -185,6 +186,19 @@
 
 #pragma mark - Pointer and presenter
 
+// The left button stays down for as long as this does: aim, hold, move, let go.
+- (UIButton *)holdButton {
+    UIButton *hold = [self button:@"Hold to drag"];
+    [hold.heightAnchor constraintEqualToConstant:88].active = YES;
+    [hold addTarget:self action:@selector(holdDown) forControlEvents:UIControlEventTouchDown];
+    [hold addTarget:self action:@selector(holdUp)
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    return hold;
+}
+
+- (void)holdDown { if (self.send) self.send(@{@"button" : @"left", @"down" : @YES}); }
+- (void)holdUp { if (self.send) self.send(@{@"button" : @"left", @"down" : @NO}); }
+
 - (void)buildPointer {
     _volumeChoice = [[UISegmentedControl alloc] initWithItems:@[ @"Volume: click", @"Volume: scroll" ]];
     _volumeChoice.selectedSegmentIndex = [NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"];
@@ -196,6 +210,7 @@
         [self note],
         [self row:@[ [self button:@"Left click" sends:@{@"cmd" : @"left_click"}],
                      [self button:@"Right click" sends:@{@"cmd" : @"right_click"}] ]],
+        [self holdButton],
         [self button:@"Recenter: I'm pointing at the middle" sends:@{@"cmd" : @"recenter"}],
         [self button:@"Calibrate / capture this spot" sends:@{@"cmd" : @"calibrate"}],
         [self button:@"Scroll mode on / off" sends:@{@"cmd" : @"toggle_scroll"}],

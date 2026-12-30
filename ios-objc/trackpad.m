@@ -15,6 +15,9 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
     CGPoint _moveRest, _scrollRest, _velocity;  // unsent fractions; scroll speed in points/s
     TwoFinger _two;
     BOOL _dragging, _holding;
+    BOOL _tapDrag;  // this touch followed a tap closely: moving it drags
+    NSTimeInterval _lastTap;
+    CGPoint _tapAt;
     CGPoint _start;  // where the first finger landed
     CGFloat _away;  // furthest it has been from there
     NSTimer *_hold;
@@ -69,6 +72,8 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
         _away = 0;
         _start = [touches.anyObject locationInView:self];
         _two = Undecided;
+        _tapDrag = !self.holdAction && event.timestamp - _lastTap < 0.3
+            && hypot(_start.x - _tapAt.x, _start.y - _tapAt.y) < 45;
         _velocity = CGPointZero;
         _began = _lastMove = event.timestamp;
         _hold = [NSTimer scheduledTimerWithTimeInterval:0.4 target:self selector:@selector(held) userInfo:nil repeats:NO];
@@ -113,6 +118,10 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
 
     if (_touches.count == 1) {
         [self move:d speed:distance / dt];
+        // Tap, then touch again and slide, as on a laptop. The button goes down only
+        // after the pointer has moved, or Windows would take it for a double click
+        // and maximize the window.
+        if (_tapDrag && _most == 1 && _away >= 8) [self drag:YES];
     } else if (_touches.count == 2) {
         CGFloat spread = [self spreadNow];
         if (_two == Undecided) {
@@ -151,6 +160,8 @@ typedef NS_ENUM(NSInteger, TwoFinger) { Undecided, Scrolling, Zooming };
         if (_most > 2) return;
         [_click impactOccurred];
         [self emit:@{@"button" : _most == 2 ? @"right" : @"left"}];
+        _lastTap = _most == 1 ? now : 0;
+        _tapAt = _start;
     } else if (!cancelled && _two == Scrolling && now - _lastMove < 0.08
                && hypot(_velocity.x, _velocity.y) > 200) {
         _coast = [CADisplayLink displayLinkWithTarget:self selector:@selector(coast:)];

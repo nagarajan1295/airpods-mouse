@@ -11,12 +11,12 @@
       "iconURL": "https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/icon/icon.png",
       "versions": [
         {
-          "version": "2.0",
-          "buildNumber": "11",
-          "date": "2026-12-29T00:00:00Z",
-          "localizedDescription": "Apple pointer curve, Grab button, hold-to-point on the presenter pad, fixes.",
+          "version": "2.1",
+          "buildNumber": "12",
+          "date": "2026-12-30T00:00:00Z",
+          "localizedDescription": "Tap-then-drag on the trackpad, Hold to drag on the Pointer tab.",
           "downloadURL": "https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa",
-          "size": 161347
+          "size": 162001
         }
       ]
     }

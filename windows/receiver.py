@@ -235,6 +235,8 @@ class Receiver:
                 self.on_click(message.value)
             else:
                 self._mouse.button(message.value, message.down)
+                log.info("%s button %s at %s", message.value, "held" if message.down else "released",
+                         self._mouse.position())
                 if message.down:
                     self._dragging.add(message.value)
                 else:
