@@ -371,3 +371,26 @@ def test_every_key_is_mapped_and_bad_input_is_refused():
     for bad in (b'{"key":"format"}', b'{"move":[1]}', b'{"button":"middle"}', b'{"text":5}'):
         with pytest.raises(ProtocolError):
             parse_packet(bad)
+
+
+def test_modifiers_and_extra_wheel_messages():
+    import pytest
+
+    from protocol import Input, ProtocolError, parse_packet
+
+    assert parse_packet(b'{"key":"r","mods":["win","ctrl"]}') == Input("key", "r",
+                                                                      mods=("ctrl", "win"))
+    assert parse_packet(b'{"zoom":9999}') == Input("zoom", 2400)
+    assert parse_packet(b'{"hscroll":-30}') == Input("hscroll", -30)
+    with pytest.raises(ProtocolError):
+        parse_packet(b'{"key":"a","mods":["hyper"]}')
+
+
+def test_click_after_trackpad_use_stays_where_the_cursor_is():
+    head = Head()
+    now = [100.0]
+    head.rx._clock = lambda: now[0]
+    head.look()
+    now[0] += 3
+    head.mouse.move(100, 200)  # moved by the trackpad
+    assert head.rx._aim() is None

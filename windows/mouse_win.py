@@ -22,8 +22,20 @@ KEYS = {
     # PowerPoint
     "show_start": (0x74,), "show_here": (_SHIFT, 0x74), "black_screen": (0x42,),
     "laser": (_CTRL, 0x4C),
+    "delete": (0x2E,), "home": (0x24,), "end": (0x23,), "page_up": (0x21,),
+    "page_down": (0x22,), "print_screen": (0x2C,), "run": (_WIN, 0x52),
+    "lock": (),  # Windows ignores an injected Win+L, so it is asked directly
+    "task_manager": (_CTRL, _SHIFT, 0x1B), "explorer": (_WIN, 0x45),
+    "settings": (_WIN, 0x49), "snip": (_WIN, _SHIFT, 0x53), "clipboard": (_WIN, 0x56),
+    "search": (_WIN, 0x53), "task_view": (_WIN, 0x09), "close_window": (_ALT, 0x73),
+    "refresh": (0x74,), "maximize": (_WIN, 0x26), "minimize": (_WIN, 0x28),
+    "snap_left": (_WIN, 0x25), "snap_right": (_WIN, 0x27),
+    "next_desktop": (_WIN, _CTRL, 0x27), "prev_desktop": (_WIN, _CTRL, 0x25),
+    **{c: (ord(c.upper()),) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+    **{f"f{n}": (0x6F + n,) for n in range(1, 13)},
 }
-_EXTENDED = {0x25, 0x26, 0x27, 0x28, _WIN}
+_MODIFIER_KEYS = {"ctrl": _CTRL, "alt": _ALT, "shift": _SHIFT, "win": _WIN}
+_EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2E, _WIN}
 
 
 class _KeyboardInput(ctypes.Structure):
@@ -98,8 +110,21 @@ class WindowsMouse:
         pair = (_LEFTDOWN, _LEFTUP) if button == LEFT else (_RIGHTDOWN, _RIGHTUP)
         self._u.mouse_event(pair[0] if down else pair[1], 0, 0, 0, 0)
 
-    def key(self, name: str) -> None:
-        keys = KEYS[name]
+    def hscroll(self, amount: int) -> None:
+        self._u.mouse_event(0x1000, 0, 0, int(amount), 0)  # MOUSEEVENTF_HWHEEL
+
+    def zoom(self, amount: int) -> None:
+        """Ctrl + wheel, which most programs treat as pinch to zoom."""
+        self._u.keybd_event(_CTRL, 0, 0, 0)
+        self.scroll(amount)
+        self._u.keybd_event(_CTRL, 0, 2, 0)
+
+    def key(self, name: str, mods: tuple = ()) -> None:
+        if name == "lock":
+            self._u.LockWorkStation()
+            return
+        held = [_MODIFIER_KEYS[m] for m in mods]
+        keys = held + [vk for vk in KEYS[name] if vk not in held]
         for vk in keys:
             self._u.keybd_event(vk, 0, 1 if vk in _EXTENDED else 0, 0)
         for vk in reversed(keys):
@@ -149,8 +174,14 @@ class PrintMouse:
     def button(self, button: str, down: bool) -> None:
         print(f"BUTTON {button} {'down' if down else 'up'}")
 
-    def key(self, name: str) -> None:
-        print(f"KEY {name}")
+    def hscroll(self, amount: int) -> None:
+        print(f"hscroll {amount}")
+
+    def zoom(self, amount: int) -> None:
+        print(f"zoom {amount}")
+
+    def key(self, name: str, mods: tuple = ()) -> None:
+        print(f"KEY {'+'.join((*mods, name))}")
 
     def type_text(self, text: str) -> None:
         print(f"TYPE {len(text)} characters")

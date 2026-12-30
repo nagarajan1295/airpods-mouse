@@ -1,11 +1,17 @@
 #import "remote.h"
+#import "trackpad.h"
+
+@interface RemoteView () <UITextFieldDelegate>
+@end
 
 @implementation RemoteView {
     NSMutableArray<UIView *> *_pages;
     NSMutableArray<NSDictionary *> *_commands;  // message sent by the button with this tag
     UITextField *_text;
-    CGPoint _last, _rest;  // trackpad: last finger position, unsent fraction
-    CGFloat _scrollRest;
+    NSMutableArray<UIButton *> *_mods;  // Ctrl, Alt, Shift, Win
+    NSMutableArray<UILabel *> *_notes;
+    UISlider *_speed;
+    UISwitch *_volumeScrolls;
 }
 
 #pragma mark - Building blocks
@@ -56,6 +62,8 @@
     stack.spacing = 12;
     UIScrollView *page = [UIScrollView new];
     [page addSubview:stack];
+    page.alwaysBounceVertical = YES;  // so a swipe can always put the keyboard away
+    page.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self addSubview:page];
     page.translatesAutoresizingMaskIntoConstraints = NO;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -73,11 +81,48 @@
     [_pages addObject:page];
 }
 
+// A page that fills the screen: the trackpad in it takes whatever height is left.
+- (void)addFilledPage:(NSArray<UIView *> *)views {
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:views];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:self.topAnchor constant:4],
+        [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-6],
+        [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+        [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
+    ]];
+    [_pages addObject:stack];
+}
+
+- (TrackpadView *)pad {
+    TrackpadView *pad = [TrackpadView new];
+    __weak RemoteView *weakSelf = self;
+    pad.send = ^(NSDictionary *message) { if (weakSelf.send) weakSelf.send(message); };
+    [pad.heightAnchor constraintGreaterThanOrEqualToConstant:100].active = YES;
+    return pad;
+}
+
+- (UILabel *)note {
+    UILabel *note = [self hint:@" "];
+    note.textAlignment = NSTextAlignmentCenter;
+    [_notes addObject:note];
+    return note;
+}
+
+- (void)showNote:(NSString *)text {
+    for (UILabel *note in _notes) note.text = text;
+}
+
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (!self) return nil;
     _pages = [NSMutableArray new];
     _commands = [NSMutableArray new];
+    _mods = [NSMutableArray new];
+    _notes = [NSMutableArray new];
     [self buildTrackpad];
     [self buildPointer];
     [self buildPresenter];
@@ -93,80 +138,45 @@
 #pragma mark - Trackpad
 
 - (void)buildTrackpad {
-    UIView *pad = [UIView new];
-    pad.backgroundColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.18];
-    pad.layer.cornerRadius = 18;
-    [pad.heightAnchor constraintEqualToConstant:420].active = YES;
-    UITapGestureRecognizer *one = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(oneTap)];
-    UITapGestureRecognizer *two = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(twoTap)];
-    two.numberOfTouchesRequired = 2;
-    UIPanGestureRecognizer *move = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(move:)];
-    move.maximumNumberOfTouches = 1;
-    UIPanGestureRecognizer *scroll = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(scroll:)];
-    scroll.minimumNumberOfTouches = 2;
-    UILongPressGestureRecognizer *drag = [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                                                                                       action:@selector(drag:)];
-    drag.minimumPressDuration = 0.35;
-    for (UIGestureRecognizer *gesture in @[ one, two, move, scroll, drag ]) [pad addGestureRecognizer:gesture];
-    [self addPage:@[
-        pad,
+    _speed = [UISlider new];
+    _speed.minimumValue = 0.4;
+    _speed.maximumValue = 2.5;
+    float saved = [NSUserDefaults.standardUserDefaults floatForKey:@"padSpeed"];
+    _speed.value = saved > 0 ? saved : 1;
+    [_speed addTarget:self action:@selector(speedChanged) forControlEvents:UIControlEventValueChanged];
+    UILabel *speed = [self hint:@"Speed"];
+    [speed setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *speedRow = [[UIStackView alloc] initWithArrangedSubviews:@[ speed, _speed ]];
+    speedRow.spacing = 10;
+    [self addFilledPage:@[
+        [self hint:@"Tap: click. Two fingers: tap to right click, slide to scroll, pinch to zoom. "
+                    "Move a window: rest on its title bar until the pad turns blue, or drag with three fingers."],
+        speedRow,
+        [self pad],
         [self row:@[ [self button:@"Left" sends:@{@"button" : @"left"}],
                      [self button:@"Right" sends:@{@"button" : @"right"}] ]],
-        [self hint:@"Tap: click. Two-finger tap: right click. Two fingers: scroll. Hold, then move: drag."],
     ]];
 }
 
-- (void)oneTap { if (self.send) self.send(@{@"button" : @"left"}); }
-- (void)twoTap { if (self.send) self.send(@{@"button" : @"right"}); }
-
-// Faster swipes travel further, like a laptop trackpad.
-- (void)moveBy:(CGPoint)delta speed:(CGFloat)speed {
-    CGFloat gain = 1.3 + MIN(speed / 500.0, 2.5);
-    _rest.x += delta.x * gain;
-    _rest.y += delta.y * gain;
-    int dx = (int)_rest.x, dy = (int)_rest.y;
-    if (!dx && !dy) return;
-    _rest.x -= dx;
-    _rest.y -= dy;
-    if (self.send) self.send(@{@"move" : @[ @(dx), @(dy) ]});
-}
-
-- (void)move:(UIPanGestureRecognizer *)pan {
-    CGPoint delta = [pan translationInView:pan.view], v = [pan velocityInView:pan.view];
-    [pan setTranslation:CGPointZero inView:pan.view];
-    [self moveBy:delta speed:hypot(v.x, v.y)];
-}
-
-- (void)scroll:(UIPanGestureRecognizer *)pan {
-    _scrollRest += [pan translationInView:pan.view].y * 5;  // content follows the fingers
-    [pan setTranslation:CGPointZero inView:pan.view];
-    int amount = (int)_scrollRest;
-    if (!amount) return;
-    _scrollRest -= amount;
-    if (self.send) self.send(@{@"scroll" : @(amount)});
-}
-
-- (void)drag:(UILongPressGestureRecognizer *)press {
-    CGPoint at = [press locationInView:press.view];
-    if (press.state == UIGestureRecognizerStateBegan) {
-        _last = at;
-        press.view.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.25];
-        if (self.send) self.send(@{@"button" : @"left", @"down" : @YES});
-    } else if (press.state == UIGestureRecognizerStateChanged) {
-        [self moveBy:CGPointMake(at.x - _last.x, at.y - _last.y) speed:0];
-        _last = at;
-    } else {
-        press.view.backgroundColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.18];
-        if (self.send) self.send(@{@"button" : @"left", @"down" : @NO});
-    }
+- (void)speedChanged {
+    [NSUserDefaults.standardUserDefaults setFloat:_speed.value forKey:@"padSpeed"];
 }
 
 #pragma mark - Pointer and presenter
 
 - (void)buildPointer {
+    _volumeScrolls = [UISwitch new];
+    _volumeScrolls.on = [NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"];
+    [_volumeScrolls addTarget:self action:@selector(volumeChoice) forControlEvents:UIControlEventValueChanged];
+    UIStackView *volumeRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self hint:@"Volume buttons scroll (off: up = left click, down = right click)"], _volumeScrolls
+    ]];
+    volumeRow.alignment = UIStackViewAlignmentCenter;
+    volumeRow.spacing = 10;
     [self addPage:@[
-        [self hint:@"Hold the phone flat, screen up, top end pointing at the monitor, and aim it like a remote. "
-                    "Volume buttons scroll."],
+        [self hint:@"Hold the phone flat, screen up, top end pointing at the monitor, and aim it like a remote."],
+        volumeRow,
+        [self note],
         [self row:@[ [self button:@"Left click" sends:@{@"cmd" : @"left_click"}],
                      [self button:@"Right click" sends:@{@"cmd" : @"right_click"}] ]],
         [self button:@"Recenter: I'm pointing at the middle" sends:@{@"cmd" : @"recenter"}],
@@ -177,25 +187,29 @@
     ]];
 }
 
+- (void)volumeChoice {
+    [NSUserDefaults.standardUserDefaults setBool:_volumeScrolls.on forKey:@"volumeScrolls"];
+}
+
 - (void)buildPresenter {
     UIButton *next = [self button:@"Next slide" sends:@{@"key" : @"right"}];
-    [next.heightAnchor constraintGreaterThanOrEqualToConstant:150].active = YES;
-    UIButton *point = [self button:@"Hold to point"];
-    [point.heightAnchor constraintGreaterThanOrEqualToConstant:90].active = YES;
+    [next.heightAnchor constraintEqualToConstant:100].active = YES;
+    UIButton *point = [self button:@"Hold to point with the phone"];
     [point addTarget:self action:@selector(pointDown) forControlEvents:UIControlEventTouchDown];
     [point addTarget:self action:@selector(pointUp)
         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-    [self addPage:@[
+    [self addFilledPage:@[
         next,
         [self button:@"Previous slide" sends:@{@"key" : @"left"}],
-        point,
-        [self row:@[ [self button:@"Laser (Ctrl+L)" sends:@{@"key" : @"laser"}],
-                     [self button:@"Click" sends:@{@"button" : @"left"}] ]],
         [self row:@[ [self button:@"Start show" sends:@{@"key" : @"show_start"}],
-                     [self button:@"From here" sends:@{@"key" : @"show_here"}] ]],
-        [self row:@[ [self button:@"Black screen" sends:@{@"key" : @"black_screen"}],
-                     [self button:@"End show" sends:@{@"key" : @"esc"}] ]],
-        [self hint:@"Volume up: next slide. Volume down: previous."],
+                     [self button:@"From here" sends:@{@"key" : @"show_here"}],
+                     [self button:@"End" sends:@{@"key" : @"esc"}] ]],
+        [self row:@[ [self button:@"Laser" sends:@{@"key" : @"laser"}],
+                     [self button:@"Black" sends:@{@"key" : @"black_screen"}],
+                     [self button:@"Click" sends:@{@"button" : @"left"}] ]],
+        point,
+        [self pad],
+        [self note],
     ]];
 }
 
@@ -204,40 +218,113 @@
 
 #pragma mark - Keyboard
 
+- (UIButton *)key:(NSString *)title name:(NSString *)name {
+    UIButton *button = [self button:title];
+    button.accessibilityIdentifier = name;
+    button.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    [button addTarget:self action:@selector(keyTapped:) forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (NSArray<NSString *> *)heldModifiers {
+    NSMutableArray *held = [NSMutableArray new];
+    for (UIButton *mod in _mods)
+        if (mod.selected) [held addObject:mod.accessibilityIdentifier];
+    return held;
+}
+
+// Sends one key with whatever modifiers are lit, then lets them go.
+- (void)press:(NSString *)name {
+    if (self.send) self.send(@{@"key" : name, @"mods" : [self heldModifiers]});
+    for (UIButton *mod in _mods) [self light:mod on:NO];
+}
+
+- (void)keyTapped:(UIButton *)button { [self press:button.accessibilityIdentifier]; }
+
+- (void)light:(UIButton *)mod on:(BOOL)on {
+    mod.selected = on;
+    mod.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:on ? 0.55 : 0.15];
+}
+
+- (void)modTapped:(UIButton *)mod { [self light:mod on:!mod.selected]; }
+
 - (void)buildKeys {
     _text = [UITextField new];
     _text.borderStyle = UITextBorderStyleRoundedRect;
     _text.placeholder = @"Type here, then Send";
+    _text.returnKeyType = UIReturnKeySend;
+    _text.delegate = self;
     [_text.heightAnchor constraintEqualToConstant:44].active = YES;
     UIButton *send = [self button:@"Send text"];
     [send addTarget:self action:@selector(sendText) forControlEvents:UIControlEventTouchUpInside];
 
+    for (NSArray<NSString *> *each in @[ @[ @"Ctrl", @"ctrl" ], @[ @"Alt", @"alt" ], @[ @"Shift", @"shift" ],
+                                         @[ @"Win", @"win" ] ]) {
+        UIButton *mod = [self button:each[0]];
+        mod.accessibilityIdentifier = each[1];
+        [mod addTarget:self action:@selector(modTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [_mods addObject:mod];
+    }
     NSMutableArray *views = [@[
-        _text, send, [self hint:@"Text isn't encrypted on the network. Don't send passwords."]
+        _text, send,
+        [self hint:@"Light up Ctrl, Alt, Shift or Win, then tap a key (or type one letter and Send). "
+                    "Text isn't encrypted: don't send passwords."],
+        [self row:_mods],
     ] mutableCopy];
-    NSArray<NSArray<NSArray<NSString *> *> *> *rows = @[
-        @[ @[ @"Enter", @"enter" ], @[ @"⌫", @"backspace" ], @[ @"Tab", @"tab" ], @[ @"Esc", @"esc" ] ],
-        @[ @[ @"←", @"left" ], @[ @"↑", @"up" ], @[ @"↓", @"down" ], @[ @"→", @"right" ] ],
-        @[ @[ @"Copy", @"copy" ], @[ @"Paste", @"paste" ], @[ @"Cut", @"cut" ] ],
-        @[ @[ @"Undo", @"undo" ], @[ @"Redo", @"redo" ], @[ @"Select all", @"select_all" ] ],
-        @[ @[ @"Save", @"save" ], @[ @"Find", @"find" ], @[ @"Back", @"back" ] ],
-        @[ @[ @"New tab", @"new_tab" ], @[ @"Close tab", @"close_tab" ] ],
-        @[ @[ @"Switch app", @"switch_app" ], @[ @"Desktop", @"desktop" ], @[ @"Start", @"start_menu" ] ],
-        @[ @[ @"Play/Pause", @"play_pause" ], @[ @"Vol −", @"volume_down" ], @[ @"Vol +", @"volume_up" ],
-           @[ @"Mute", @"mute" ] ],
+    NSArray *sections = @[
+        @"",
+        @[ @"Enter", @"enter", @"⌫", @"backspace", @"Delete", @"delete", @"Esc", @"esc" ],
+        @[ @"Tab", @"tab", @"Home", @"home", @"End", @"end", @"PgUp", @"page_up", @"PgDn", @"page_down" ],
+        @[ @"←", @"left", @"↑", @"up", @"↓", @"down", @"→", @"right" ],
+        @"Editing",
+        @[ @"Copy", @"copy", @"Paste", @"paste", @"Cut", @"cut" ],
+        @[ @"Undo", @"undo", @"Redo", @"redo", @"Select all", @"select_all" ],
+        @[ @"Save", @"save", @"Find", @"find", @"Back", @"back" ],
+        @"Windows",
+        @[ @"Run (Win+R)", @"run", @"Lock", @"lock", @"Task Manager", @"task_manager" ],
+        @[ @"Explorer", @"explorer", @"Search", @"search", @"Settings", @"settings" ],
+        @[ @"Switch app", @"switch_app", @"Task view", @"task_view", @"Desktop", @"desktop" ],
+        @[ @"Start", @"start_menu", @"Close (Alt+F4)", @"close_window", @"Snip", @"snip" ],
+        @[ @"Snap left", @"snap_left", @"Maximize", @"maximize", @"Minimize", @"minimize", @"Snap right", @"snap_right" ],
+        @[ @"◀ Desktop", @"prev_desktop", @"Desktop ▶", @"next_desktop" ],
+        @[ @"Clipboard", @"clipboard", @"Print screen", @"print_screen", @"Refresh", @"refresh" ],
+        @[ @"New tab", @"new_tab", @"Close tab", @"close_tab" ],
+        @"Function keys",
+        @[ @"F1", @"f1", @"F2", @"f2", @"F3", @"f3", @"F4", @"f4", @"F5", @"f5", @"F6", @"f6" ],
+        @[ @"F7", @"f7", @"F8", @"f8", @"F9", @"f9", @"F10", @"f10", @"F11", @"f11", @"F12", @"f12" ],
+        @"Media",
+        @[ @"Play/Pause", @"play_pause", @"Vol −", @"volume_down", @"Vol +", @"volume_up", @"Mute", @"mute" ],
     ];
-    for (NSArray<NSArray<NSString *> *> *row in rows) {
+    for (id section in sections) {
+        if ([section isKindOfClass:NSString.class]) {
+            if ([section length]) [views addObject:[self hint:section]];
+            continue;
+        }
         NSMutableArray *buttons = [NSMutableArray new];
-        for (NSArray<NSString *> *key in row)
-            [buttons addObject:[self button:key[0] sends:@{@"key" : key[1]}]];
+        for (NSUInteger i = 0; i < [section count]; i += 2)
+            [buttons addObject:[self key:section[i] name:section[i + 1]]];
         [views addObject:[self row:buttons]];
     }
+    [views addObject:[self hint:@"Windows never lets an app send Ctrl+Alt+Del. Use Task Manager or Lock."]];
     [self addPage:views];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)field {
+    [self sendText];
+    [field resignFirstResponder];
+    return YES;
 }
 
 // The PC accepts at most 100 characters in one message.
 - (void)sendText {
     NSString *text = _text.text;
+    // one letter or digit with Ctrl/Alt/Win lit is a shortcut, not typing
+    if (text.length == 1 && [self heldModifiers].count
+        && [@"abcdefghijklmnopqrstuvwxyz0123456789" containsString:text.lowercaseString]) {
+        [self press:text.lowercaseString];
+        _text.text = @"";
+        return;
+    }
     NSUInteger start = 0;
     while (start < text.length && self.send) {
         NSRange part = NSMakeRange(start, MIN((NSUInteger)50, text.length - start));

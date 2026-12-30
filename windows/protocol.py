@@ -37,7 +37,13 @@ KEY_NAMES = frozenset({
     "new_tab", "close_tab", "back", "switch_app", "desktop", "start_menu",
     "play_pause", "volume_up", "volume_down", "mute",
     "show_start", "show_here", "black_screen", "laser",
+    "delete", "home", "end", "page_up", "page_down", "print_screen",
+    "run", "lock", "task_manager", "explorer", "settings", "snip", "clipboard", "search",
+    "task_view", "close_window", "refresh", "maximize", "minimize", "snap_left", "snap_right",
+    "next_desktop", "prev_desktop",
+    *"abcdefghijklmnopqrstuvwxyz0123456789", *(f"f{n}" for n in range(1, 13)),
 })
+MODIFIERS = ("ctrl", "alt", "shift", "win")
 MAX_TEXT = 100
 
 
@@ -59,9 +65,10 @@ class Setting:
 @dataclass(frozen=True)
 class Input:
     """Direct mouse or keyboard input. Only accepted from the paired phone."""
-    kind: str  # "move", "scroll", "button", "key" or "text"
+    kind: str  # "move", "scroll", "hscroll", "zoom", "button", "key" or "text"
     value: object
     down: bool | None = None  # buttons: None is a whole click
+    mods: tuple[str, ...] = ()  # keys held with a "key"
 
 
 @dataclass(frozen=True)
@@ -76,8 +83,9 @@ def _input(obj: dict) -> Input | None:
             raise ProtocolError("'move' must be [dx, dy]")
         dx, dy = (_finite_number({"v": v}, "v") for v in pair)
         return Input("move", (max(-2000, min(2000, round(dx))), max(-2000, min(2000, round(dy)))))
-    if "scroll" in obj:
-        return Input("scroll", max(-2400, min(2400, round(_finite_number(obj, "scroll")))))
+    for kind in ("scroll", "hscroll", "zoom"):
+        if kind in obj:
+            return Input(kind, max(-2400, min(2400, round(_finite_number(obj, kind)))))
     if "button" in obj:
         down = obj.get("down")
         if obj["button"] not in ("left", "right") or down not in (None, True, False):
@@ -86,7 +94,10 @@ def _input(obj: dict) -> Input | None:
     if "key" in obj:
         if not isinstance(obj["key"], str) or obj["key"] not in KEY_NAMES:
             raise ProtocolError(f"unknown key: {obj['key']!r}")
-        return Input("key", obj["key"])
+        mods = obj.get("mods", [])
+        if not isinstance(mods, list) or any(m not in MODIFIERS for m in mods):
+            raise ProtocolError("unknown modifier")
+        return Input("key", obj["key"], mods=tuple(m for m in MODIFIERS if m in mods))
     if "text" in obj:
         text = obj["text"]
         if not isinstance(text, str) or len(text) > MAX_TEXT:

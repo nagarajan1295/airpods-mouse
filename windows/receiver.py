@@ -225,6 +225,10 @@ class Receiver:
             self._mouse.move(_clamp(x + dx, left, right), _clamp(y + dy, top, bottom))
         elif message.kind == "scroll":
             self._mouse.scroll(message.value)
+        elif message.kind == "hscroll":
+            self._mouse.hscroll(message.value)
+        elif message.kind == "zoom":
+            self._mouse.zoom(message.value)
         elif message.kind == "button":
             if message.down is None:
                 self._mouse.click(message.value)
@@ -236,7 +240,9 @@ class Receiver:
                 else:
                     self._dragging.discard(message.value)
         elif message.kind == "key":
-            self._mouse.key(message.value)
+            if len(message.value) > 1:  # not letters: typing stays out of the log
+                log.info("Key from the phone: %s", "+".join((*message.mods, message.value)))
+            self._mouse.key(message.value, message.mods)
         else:
             self._mouse.type_text(message.value)
 
@@ -490,6 +496,8 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
             if reply is not None:
                 if "pong" in reply:
                     trusted.add(ip)
+                    if ip == locked_ip:
+                        last_heard = time.monotonic()  # idle trackpad, not gone
                 elif ip not in refused:
                     refused.add(ip)
                     log.info("Refused a phone that isn't paired with this PC (reinstalled app?): "

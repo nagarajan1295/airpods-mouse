@@ -128,6 +128,7 @@ class DeskReceiver(Receiver):
             self.cal.scroll_buffer = scroll_dead_zone
         self._profiles: dict[str, Calibration] = {}
         self._past: tuple[bool, float] | None = None  # (upwards, since when)
+        self._sample_at = float("-inf")
         self._zero: Sample | None = None  # head pose that means "centre"
         self._scroll_zero = 0.0
         self._scroll_carry = 0.0
@@ -276,6 +277,10 @@ class DeskReceiver(Receiver):
                 **{name: getattr(self.cal, field) for name, (field, _, _) in self.SETTINGS.items()}}
 
     def _aim(self) -> tuple[int, int] | None:
+        # After trackpad use the pointing history is old: click where the cursor is now.
+        if self._clock() - self._sample_at > 0.5:
+            self._history.clear()
+            return None
         aim = None
         if self._last_sample is not None and self.cal.assist > 0 and not self.scrolling:
             aim = self._assist.aim(self._last_sample.t)
@@ -390,6 +395,7 @@ class DeskReceiver(Receiver):
 
     def _handle_sample(self, sample: Sample) -> None:
         self._last_sample = sample
+        self._sample_at = self._clock()
         if self._center_roll is None:
             self._center_roll = sample.roll
         if self._zero is None:

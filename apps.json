@@ -11,12 +11,12 @@
       "iconURL": "https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/icon/icon.png",
       "versions": [
         {
-          "version": "1.7",
-          "buildNumber": "8",
+          "version": "1.8",
+          "buildNumber": "9",
           "date": "2026-12-29T00:00:00Z",
-          "localizedDescription": "Trackpad, phone pointer, presenter and keyboard tabs.",
+          "localizedDescription": "Full-screen trackpad, presenter pad, more keys, volume button fixes.",
           "downloadURL": "https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa",
-          "size": 149886
+          "size": 158519
         }
       ]
     }

@@ -7,4 +7,5 @@ typedef NS_ENUM(NSInteger, Tab) { TabHome, TabTrackpad, TabPointer, TabPresent, 
 @property(nonatomic, copy) void (^send)(NSDictionary *message);
 @property(nonatomic, copy) void (^pointing)(BOOL held);  // Present tab's "hold to point"
 - (void)showTab:(Tab)tab;
+- (void)showNote:(NSString *)note;  // what a volume button just did
 @end

@@ -31,8 +31,8 @@ binary = out / "AirPodsMouse"
 cmd = [str(args.llvm / "bin" / "clang.exe"), "-target", "arm64-apple-ios15.0",
        "-isysroot", str(args.sdk), f"--ld-path={args.llvm / 'bin' / 'ld64.lld.exe'}",
        "-fobjc-arc", "-O2", "-Wall", "-Wno-unused-parameter",
-       str(HERE / "main.m"), str(HERE / "remote.m"), "-o", str(binary)]
-for framework in ("Foundation", "UIKit", "CoreMotion", "AVFoundation", "AVFAudio", "MediaPlayer", "CoreGraphics"):
+       str(HERE / "main.m"), str(HERE / "remote.m"), str(HERE / "trackpad.m"), "-o", str(binary)]
+for framework in ("Foundation", "UIKit", "CoreMotion", "AVFoundation", "AVFAudio", "MediaPlayer", "CoreGraphics", "QuartzCore"):
     cmd += ["-framework", framework]
 subprocess.run(cmd, check=True)
 
@@ -42,8 +42,8 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "1.7",
-    "CFBundleVersion": "8",
+    "CFBundleShortVersionString": "1.8",
+    "CFBundleVersion": "9",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
@@ -66,7 +66,7 @@ def icon(size):
     return data.getvalue()
 
 
-NOTES = "Trackpad, phone pointer, presenter and keyboard tabs."
+NOTES = "Full-screen trackpad, presenter pad, more keys, volume button fixes."
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),

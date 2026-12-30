@@ -32,6 +32,10 @@ static NSArray<NSString *> *SliderNames(void) {
 @interface MouseController : UIViewController <CMHeadphoneMotionManagerDelegate>
 @end
 
+@interface MouseController ()
+- (void)volumeSettled;
+@end
+
 @implementation MouseController {
     CMHeadphoneMotionManager *_motion;
     AVAudioEngine *_engine;
@@ -62,6 +66,7 @@ static NSArray<NSString *> *SliderNames(void) {
     UIView *_homePage;
     CMMotionManager *_phone;
     BOOL _holdingToPoint;
+    NSTimer *_volumePoll;
     UIStackView *_controls;
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
@@ -286,7 +291,7 @@ static NSArray<NSString *> *SliderNames(void) {
 // Deleting the app erases its settings, and iOS gives nothing that reliably
 // survives that inside LiveContainer, so they can be carried on the clipboard.
 static NSArray<NSString *> *BackupKeys(void) {
-    return [@[ @"computers", @"current", @"autoSwitch", @"swipe", @"swipeBuffer", @"tap", @"tapStrength",
+    return [@[ @"computers", @"current", @"autoSwitch", @"swipe", @"swipeBuffer", @"tap", @"tapStrength", @"padSpeed", @"volumeScrolls",
                @"pairKey" ] arrayByAddingObjectsFromArray:GestureKeys()];
 }
 
@@ -531,12 +536,20 @@ static NSString *const kDownload =
     [session addObserver:self forKeyPath:@"outputVolume" options:0 context:NULL];
     _watchingVolume = YES;
     _lastVolume = _volumeBefore;
+    // Key-value observing alone can miss changes, so also listen and poll.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(volumeNoticed)
+                                               name:@"SystemVolumeDidChange" object:nil];
+    [UIApplication.sharedApplication beginReceivingRemoteControlEvents];
+    _volumePoll = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(volumeChanged)
+                                                 userInfo:nil repeats:YES];
     [self resetVolume];
 }
 
 // Back to the middle, so there is always room to swipe in both directions.
 - (void)setVolume:(float)volume {
-    for (UIView *view in _volumeView.subviews)
+    NSMutableArray<UIView *> *views = [_volumeView.subviews mutableCopy];
+    for (NSUInteger i = 0; i < views.count; i++) [views addObjectsFromArray:views[i].subviews];
+    for (UIView *view in views)
         if ([view isKindOfClass:UISlider.class]) {
             [(UISlider *)view setValue:volume animated:NO];
             [(UISlider *)view sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -547,16 +560,40 @@ static NSString *const kDownload =
     if (!_watchingVolume || !(_swipeSwitch.on || _tabs.selectedSegmentIndex != TabHome)) return;
     _resettingVolume = fabsf(_lastVolume - 0.5f) > 0.01f;
     [self setVolume:0.5f];
+    __weak MouseController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 3 / 10), dispatch_get_main_queue(), ^{
+        [weakSelf volumeSettled];
+    });
+}
+
+// If iOS didn't move the volume back, don't swallow the next press, and say if
+// it is stuck at an end where one button can't change anything.
+- (void)volumeSettled {
+    if (!_watchingVolume) return;
+    _resettingVolume = NO;
+    float volume = AVAudioSession.sharedInstance.outputVolume;
+    if (volume > 0.97f || volume < 0.03f) {
+        NSString *note = volume > 0.5f ? @"Volume is at maximum: press down once" : @"Volume is at zero: press up once";
+        _lastClick.text = note;
+        [_remote showNote:note];
+    }
 }
 
 - (void)stopWatchingVolume {
     if (!_watchingVolume) return;
     [AVAudioSession.sharedInstance removeObserver:self forKeyPath:@"outputVolume"];
     _watchingVolume = NO;
+    [_volumePoll invalidate];
+    _volumePoll = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:@"SystemVolumeDidChange" object:nil];
     [self setVolume:_volumeBefore];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self volumeChanged]; });
+}
+
+- (void)volumeNoticed {
     dispatch_async(dispatch_get_main_queue(), ^{ [self volumeChanged]; });
 }
 
@@ -572,12 +609,28 @@ static NSString *const kDownload =
     _lastSwipe = now;
     BOOL buffer = _scrolling && _bufferSwitch.on;
     NSString *command = change > 0 ? (buffer ? @"wider" : @"faster") : (buffer ? @"narrower" : @"slower");
-    if (tab == TabPresent) [self send:@{@"key" : change > 0 ? @"right" : @"left"}];
-    else if (tab != TabHome) [self send:@{@"scroll" : @(change > 0 ? 360 : -360)}];
-    else {
+    BOOL up = change > 0;
+    NSString *did;
+    if (tab == TabPresent) {
+        [self send:@{@"key" : up ? @"right" : @"left"}];
+        did = up ? @"next slide" : @"previous slide";
+    } else if (tab == TabPointer && [NSUserDefaults.standardUserDefaults boolForKey:@"volumeScrolls"]) {
+        [self send:@{@"scroll" : @(up ? 360 : -360)}];
+        did = up ? @"scroll up" : @"scroll down";
+    } else if (tab == TabPointer) {
+        [self send:@{@"cmd" : up ? @"left_click" : @"right_click"}];
+        did = up ? @"left click" : @"right click";
+    } else if (tab != TabHome) {
+        [self send:@{@"scroll" : @(up ? 360 : -360)}];
+        did = up ? @"scroll up" : @"scroll down";
+    } else {
         [self send:@{@"cmd" : command}];
         [self pingSoon];
+        did = command;
     }
+    NSString *note = [NSString stringWithFormat:@"Volume %@: %@", up ? @"up" : @"down", did];
+    _lastClick.text = note;
+    [_remote showNote:note];
     __weak MouseController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 2 / 5), dispatch_get_main_queue(), ^{
         [weakSelf resetVolume];
