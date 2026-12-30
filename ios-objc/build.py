@@ -42,8 +42,8 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "1.5",
-    "CFBundleVersion": "6",
+    "CFBundleShortVersionString": "1.6",
+    "CFBundleVersion": "7",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
@@ -66,7 +66,7 @@ def icon(size):
     return data.getvalue()
 
 
-NOTES = "Update button and LiveContainer source."
+NOTES = "Backup and restore of settings; says when the PC needs re-pairing."
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),

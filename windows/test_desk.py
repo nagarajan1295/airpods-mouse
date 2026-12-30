@@ -260,8 +260,8 @@ def test_only_the_paired_phone_is_answered(tmp_path):
     mine = b'{"cmd":"ping","key":"0123456789abcdef-mine"}'
     other = b'{"cmd":"ping","key":"0123456789abcdef-them"}'
     assert receiver_module.answer_ping(mine, head.rx, path)["buffer"] == 5.0
-    assert receiver_module.answer_ping(other, head.rx, path) is None
-    assert receiver_module.answer_ping(receiver_module.PING, head.rx, path) is None
+    assert "pong" not in receiver_module.answer_ping(other, head.rx, path)
+    assert "refused" in receiver_module.answer_ping(receiver_module.PING, head.rx, path)
     assert receiver_module.answer_ping(mine, head.rx, path) is not None
 
 

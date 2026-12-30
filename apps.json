@@ -11,12 +11,12 @@
       "iconURL": "https://raw.githubusercontent.com/nagarajan1295/airpods-mouse/main/icon/icon.png",
       "versions": [
         {
-          "version": "1.5",
-          "buildNumber": "6",
+          "version": "1.6",
+          "buildNumber": "7",
           "date": "2026-12-29T00:00:00Z",
-          "localizedDescription": "Update button and LiveContainer source.",
+          "localizedDescription": "Backup and restore of settings; says when the PC needs re-pairing.",
           "downloadURL": "https://github.com/nagarajan1295/airpods-mouse/releases/latest/download/AirPodsMouse.ipa",
-          "size": 135623
+          "size": 137622
         }
       ]
     }

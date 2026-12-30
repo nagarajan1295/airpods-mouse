@@ -55,6 +55,7 @@ static NSArray<NSString *> *SliderNames(void) {
     BOOL _restart;
     UIButton *_updateButton;
     NSString *_newVersion;
+    BOOL _refused[16];
     UIStackView *_controls;
     UISwitch *_autoSwitch;
     UIImpactFeedbackGenerator *_feedback;
@@ -162,6 +163,12 @@ static NSArray<NSString *> *SliderNames(void) {
     UIStackView *options = [self buildOptions];
     _updateButton = [self button:@"Check for update" action:@selector(updateTapped)];
     [self checkForUpdate:NO];
+    UIStackView *backup = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Copy backup" action:@selector(copyBackup)],
+        [self button:@"Restore backup" action:@selector(restoreBackup)]
+    ]];
+    backup.spacing = 12;
+    backup.distribution = UIStackViewDistributionFillEqually;
     UILabel *help = [self label:@"Turn your head to move the cursor.\n"
                                  "A quick dip toward a shoulder clicks that side.\n"
                                  "Press or swipe an AirPod stem for the actions above.\n"
@@ -173,7 +180,7 @@ static NSArray<NSString *> *SliderNames(void) {
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         title, heading, _list, _addButton, autoRow, _startButton, _recenterButton, _scrollButton, _calibrateButton,
         _pauseButton, clicks, _controls,
-        _headphones, _status, _angles, _lastClick, options, help, _updateButton
+        _headphones, _status, _angles, _lastClick, options, backup, help, _updateButton
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 12;
@@ -198,6 +205,55 @@ static NSArray<NSString *> *SliderNames(void) {
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
     ]];
     [self refresh];
+}
+
+#pragma mark - Backup
+
+// Deleting the app erases its settings, and iOS gives nothing that reliably
+// survives that inside LiveContainer, so they can be carried on the clipboard.
+static NSArray<NSString *> *BackupKeys(void) {
+    return [@[ @"computers", @"current", @"autoSwitch", @"swipe", @"swipeBuffer", @"tap", @"tapStrength",
+               @"pairKey" ] arrayByAddingObjectsFromArray:GestureKeys()];
+}
+
+- (void)copyBackup {
+    NSMutableDictionary *saved = [NSMutableDictionary new];
+    for (NSString *key in BackupKeys()) saved[key] = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:saved options:0 error:nil];
+    if (!data) return;
+    UIPasteboard.generalPasteboard.string = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    [self tell:@"Backup copied" message:@"Paste it into Notes now and keep it private. After a reinstall, "
+                                        "copy it from Notes and tap Restore backup."];
+}
+
+- (void)restoreBackup {
+    NSData *data = [UIPasteboard.generalPasteboard.string dataUsingEncoding:NSUTF8StringEncoding];
+    id saved = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![saved isKindOfClass:NSDictionary.class] || ![saved[@"computers"] isKindOfClass:NSArray.class]
+        || [saved[@"computers"] count] > 16) {
+        [self tell:@"No backup found" message:@"Copy your saved backup text first, then tap Restore backup."];
+        return;
+    }
+    for (id c in saved[@"computers"])
+        for (NSString *field in @[ @"name", @"host", @"port" ])
+            if (![c isKindOfClass:NSDictionary.class] || ![c[field] isKindOfClass:NSString.class]) {
+                [self tell:@"Backup is damaged" message:@"A computer entry is incomplete."];
+                return;
+            }
+    if (_running) [self stop];
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    for (NSString *key in BackupKeys())
+        if (saved[key]) [d setObject:saved[key] forKey:key];
+    [self loadComputers];
+    [self showActions];
+    _autoSwitch.on = [d boolForKey:@"autoSwitch"];
+    _swipeSwitch.on = [d objectForKey:@"swipe"] ? [d boolForKey:@"swipe"] : YES;
+    _bufferSwitch.on = [d boolForKey:@"swipeBuffer"];
+    _tapSwitch.on = [d boolForKey:@"tap"];
+    if ([d floatForKey:@"tapStrength"] > 0) _tapSlider.value = [d floatForKey:@"tapStrength"];
+    [self optionsChanged];
+    [self showComputers];
+    [self tell:@"Restored" message:@"Your computers and choices are back. Tap Start."];
 }
 
 #pragma mark - Updates
@@ -666,7 +722,11 @@ static NSString *const kDownload =
                 [self useComputer:i];
                 break;
             }
-    if (![self isReachable:_current] && NSProcessInfo.processInfo.systemUptime - _startedAt > 6)
+    if (_refused[_current])
+        _status.text = [_computers[_current][@"name"]
+            stringByAppendingString:@" is paired with an older install. On that PC, right-click the tray icon "
+                                     "and choose Forget paired phone."];
+    else if (![self isReachable:_current] && NSProcessInfo.processInfo.systemUptime - _startedAt > 6)
         _status.text = [_computers[_current][@"name"] stringByAppendingString:@" isn't answering"];
     else
         _status.text = [@"Streaming to " stringByAppendingString:_computers[_current][@"name"]];
@@ -686,7 +746,10 @@ static NSString *const kDownload =
             if (reply[@"clicked"]) {
                 [_feedback impactOccurred];  // iOS only vibrates while the app is on screen
                 _lastClick.text = [@"Last click: " stringByAppendingString:[reply[@"clicked"] description]];
+            } else if (reply[@"refused"]) {
+                _refused[i] = YES;
             } else {
+                _refused[i] = NO;
                 _lastPong[i] = NSProcessInfo.processInfo.systemUptime;
                 if (i == _current) [self showStatus:reply];
             }
@@ -707,6 +770,7 @@ static NSString *const kDownload =
 
     memset(_address, 0, sizeof(_address));
     memset(_lastPong, 0, sizeof(_lastPong));
+    memset(_refused, 0, sizeof(_refused));
     for (NSInteger i = 0; i < (NSInteger)_computers.count; i++) {
         struct addrinfo hints = {0}, *result = NULL;
         hints.ai_family = AF_INET;

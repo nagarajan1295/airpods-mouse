@@ -111,6 +111,9 @@ class Tray:
         if "Look at the cursor" in line or "That didn't look like" in line:
             f["calibrating"], f["scroll"] = True, False
             self.icon.notify(line[10:].strip(), "AirPods Mouse calibration")
+        elif "Refused a phone" in line:
+            self.icon.notify("A reinstalled or different phone tried to connect. If it is yours, "
+                             "right-click the icon and choose Forget paired phone.", "AirPods Mouse")
         elif "Calibrated:" in line or "Calibration cancelled" in line:
             f["calibrating"] = False
             self.icon.notify(line[10:].strip(), "AirPods Mouse")

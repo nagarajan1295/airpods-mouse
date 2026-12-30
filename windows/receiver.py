@@ -393,7 +393,7 @@ def paired_key(path: Path | None) -> str | None:
 
 
 def answer_ping(data: bytes, receiver: Receiver, path: Path | None) -> dict | None:
-    """The reply to a ping, or None if it's from a phone this PC isn't paired with.
+    """The reply to a ping. A phone this PC isn't paired with is only told so.
 
     The first phone that sends a key is remembered; after that, only it is accepted.
     """
@@ -403,7 +403,7 @@ def answer_ping(data: bytes, receiver: Receiver, path: Path | None) -> dict | No
         return None
     saved = paired_key(path)
     if saved is not None and key != saved:
-        return None
+        return {"refused": socket.gethostname()}
     if saved is None and path is not None and isinstance(key, str) and len(key) >= 16:
         path.write_text(json.dumps({"key": key}), encoding="utf-8")
         log.info("Paired with this phone: other devices are now ignored")
@@ -417,6 +417,7 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
     deadline = time.monotonic() + seconds if seconds else None
 
     last_heard = 0.0
+    refused: set[str] = set()  # told once in the log
     trusted: set[str] = set()  # addresses that proved they are the paired phone
     phone: list = []
 
@@ -439,7 +440,12 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
         if data.startswith(PING_START):  # answered without connecting
             reply = answer_ping(data, receiver, pairing) if allow in (None, ip) else None
             if reply is not None:
-                trusted.add(ip)
+                if "pong" in reply:
+                    trusted.add(ip)
+                elif ip not in refused:
+                    refused.add(ip)
+                    log.info("Refused a phone that isn't paired with this PC (reinstalled app?): "
+                             "right-click the tray icon, Forget paired phone")
                 sock.sendto(json.dumps(reply).encode(), (ip, _port))
             continue
         if ip not in trusted and paired_key(pairing) is not None:
