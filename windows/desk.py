@@ -129,6 +129,9 @@ class DeskReceiver(Receiver):
         self._profiles: dict[str, Calibration] = {}
         self._past: tuple[bool, float] | None = None  # (upwards, since when)
         self._sample_at = float("-inf")
+        self._seen: tuple[int, int] | None = None  # where the last sample left the cursor
+        self._yield_until = 0.0  # the PC's own mouse has it until then
+        self._yield_from: tuple[int, int] | None = None  # where the head aimed at that moment
         self._zero: Sample | None = None  # head pose that means "centre"
         self._scroll_zero = 0.0
         self._scroll_carry = 0.0
@@ -201,6 +204,7 @@ class DeskReceiver(Receiver):
 
     def recenter(self) -> None:
         """F9: the way you're holding your head now means the calibrated centre."""
+        self._seen = self._yield_from = None  # our own jump, not the desk mouse
         sample = self._last_sample
         if sample is None:
             return
@@ -394,6 +398,35 @@ class DeskReceiver(Receiver):
         return (round(max(left, min(right, x))), round(max(top, min(bottom, y))))
 
     def _handle_sample(self, sample: Sample) -> None:
+        if not (self.scrolling or self._step is not None) and self._mouse_has_it(sample):
+            return
+        self._drive(sample)
+        self._seen = self._mouse.position()
+
+    def _mouse_has_it(self, sample: Sample) -> bool:
+        """The PC's own mouse wins: stay out of its way until it rests and the head moves."""
+        cursor = self._mouse.position()
+        moved = self._seen is not None and (abs(cursor[0] - self._seen[0]) > 3
+                                            or abs(cursor[1] - self._seen[1]) > 3)
+        self._seen = cursor
+        if not moved and self._yield_from is None:
+            return False
+        self._sample_at = self._clock()
+        self._last_sample = sample
+        aim = self._cursor_for(sample)
+        if moved:
+            self._yield_until, self._yield_from = sample.t + 1.0, aim
+            self._assist.reset()
+            self._history.clear()
+            self._recent = []
+            return True
+        if sample.t < self._yield_until or (abs(aim[0] - self._yield_from[0]) < 60
+                                            and abs(aim[1] - self._yield_from[1]) < 60):
+            return True
+        self._yield_from = None
+        return False
+
+    def _drive(self, sample: Sample) -> None:
         self._last_sample = sample
         self._sample_at = self._clock()
         if self._center_roll is None:
