@@ -161,6 +161,14 @@ class DeskReceiver(Receiver):
             log.warning("Ignoring unreadable calibration %s: %s", self._path, exc)
             return None
 
+    def forget_centre(self) -> None:
+        """A restarted app measures angles from a new starting point, so the next
+        reading becomes the centre again."""
+        self._zeros.clear()
+        self._zero = self._center_roll = None
+        self._seen = self._yield_from = None
+        self._relative = RelativeState()
+
     def use_source(self, name: str) -> None:
         """AirPods and the iPhone each keep their own calibration and centre."""
         if name == self._source:

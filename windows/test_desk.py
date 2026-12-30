@@ -411,3 +411,10 @@ def test_an_aimed_click_does_not_look_like_the_pc_mouse():
     head.mouse.move(100, 100)
     head.rx._after_click((100, 100))
     assert close(head.look(0, 0, seconds=1), (960, 540))  # after the click's short hold
+
+
+def test_a_restarted_app_is_centred_again():
+    head = calibrated()
+    head.look(0, 0)
+    head.rx.forget_centre()
+    assert close(head.look(90, 5), (960, 540))  # new starting angle

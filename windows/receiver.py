@@ -248,6 +248,9 @@ class Receiver:
         else:
             self._mouse.type_text(message.value)
 
+    def forget_centre(self) -> None:
+        pass  # only the calibrated mode keeps one
+
     def release_buttons(self) -> None:
         """Never leave a drag held down when the phone goes away."""
         for button in list(self._dragging):
@@ -488,6 +491,7 @@ def run(sock: socket.socket, receiver: Receiver, allow: str | None,
             locked_ip = None  # the phone may come back with a different address
             log.info("Phone stopped sending")
             receiver.release_buttons()
+            receiver.forget_centre()
         try:
             data, (ip, _port) = sock.recvfrom(MAX_PACKET_BYTES + 1)
         except (socket.timeout, ConnectionResetError):
