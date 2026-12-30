@@ -12,6 +12,8 @@
     NSMutableArray<UILabel *> *_notes;
     UISlider *_speed;
     UISwitch *_volumeScrolls;
+    UIStackView *_present;  // buttons and pad: stacked, or side by side in landscape
+    UILabel *_padHint;
 }
 
 #pragma mark - Building blocks
@@ -148,9 +150,10 @@
     [speed setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *speedRow = [[UIStackView alloc] initWithArrangedSubviews:@[ speed, _speed ]];
     speedRow.spacing = 10;
+    _padHint = [self hint:@"Tap: click. Two fingers: tap to right click, slide to scroll, pinch to zoom. "
+                    "Move a window: rest on its title bar until the pad turns blue, or drag with three fingers."];
     [self addFilledPage:@[
-        [self hint:@"Tap: click. Two fingers: tap to right click, slide to scroll, pinch to zoom. "
-                    "Move a window: rest on its title bar until the pad turns blue, or drag with three fingers."],
+        _padHint,
         speedRow,
         [self pad],
         [self row:@[ [self button:@"Left" sends:@{@"button" : @"left"}],
@@ -193,12 +196,15 @@
 
 - (void)buildPresenter {
     UIButton *next = [self button:@"Next slide" sends:@{@"key" : @"right"}];
-    [next.heightAnchor constraintEqualToConstant:100].active = YES;
+    [next.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
+    NSLayoutConstraint *tall = [next.heightAnchor constraintEqualToConstant:100];
+    tall.priority = UILayoutPriorityDefaultHigh;  // gives way in landscape
+    tall.active = YES;
     UIButton *point = [self button:@"Hold to point with the phone"];
     [point addTarget:self action:@selector(pointDown) forControlEvents:UIControlEventTouchDown];
     [point addTarget:self action:@selector(pointUp)
         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-    [self addFilledPage:@[
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[
         next,
         [self button:@"Previous slide" sends:@{@"key" : @"left"}],
         [self row:@[ [self button:@"Start show" sends:@{@"key" : @"show_start"}],
@@ -208,9 +214,26 @@
                      [self button:@"Black" sends:@{@"key" : @"black_screen"}],
                      [self button:@"Click" sends:@{@"button" : @"left"}] ]],
         point,
-        [self pad],
-        [self note],
     ]];
+    buttons.axis = UILayoutConstraintAxisVertical;
+    buttons.spacing = 8;
+    UIStackView *below = [[UIStackView alloc] initWithArrangedSubviews:@[ [self pad], [self note] ]];
+    below.axis = UILayoutConstraintAxisVertical;
+    below.spacing = 6;
+    _present = [[UIStackView alloc] initWithArrangedSubviews:@[ buttons, below ]];
+    _present.axis = UILayoutConstraintAxisVertical;
+    _present.spacing = 8;
+    [self addFilledPage:@[ _present ]];
+}
+
+- (void)layoutSubviews {
+    // the window's shape, not ours, which the keyboard squashes
+    CGSize size = self.window.bounds.size;
+    BOOL wide = size.width > size.height;
+    _padHint.hidden = wide;
+    _present.axis = wide ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    _present.distribution = wide ? UIStackViewDistributionFillEqually : UIStackViewDistributionFill;
+    [super layoutSubviews];
 }
 
 - (void)pointDown { if (self.pointing) self.pointing(YES); }

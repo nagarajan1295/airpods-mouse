@@ -34,6 +34,7 @@ static NSArray<NSString *> *SliderNames(void) {
 
 @interface MouseController ()
 - (void)volumeSettled;
+- (void)rotationRulesChanged;
 @end
 
 @implementation MouseController {
@@ -220,6 +221,24 @@ static NSArray<NSString *> *SliderNames(void) {
     [self refresh];
 }
 
+#pragma mark - Rotation
+
+// Everything turns with the phone except the pointer, where aiming depends on
+// how it is held; while "Hold to point" is down the screen stays as it is.
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    if (_tabs.selectedSegmentIndex == TabPointer) return UIInterfaceOrientationMaskPortrait;
+    if (_holdingToPoint) return 1 << self.view.window.windowScene.interfaceOrientation;
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+- (void)rotationRulesChanged {
+    SEL update = NSSelectorFromString(@"setNeedsUpdateOfSupportedInterfaceOrientations");  // iOS 16
+    if ([self respondsToSelector:update])
+        ((void (*)(id, SEL))[self methodForSelector:update])(self, update);
+    else
+        [UIViewController attemptRotationToDeviceOrientation];
+}
+
 #pragma mark - Tabs
 
 - (void)buildTabs {
@@ -252,6 +271,7 @@ static NSArray<NSString *> *SliderNames(void) {
 - (void)tabChanged {
     Tab tab = _tabs.selectedSegmentIndex;
     _holdingToPoint = NO;
+    [self rotationRulesChanged];
     _homePage.hidden = tab != TabHome;
     _remote.hidden = tab == TabHome;
     [_remote showTab:tab];
@@ -283,6 +303,7 @@ static NSArray<NSString *> *SliderNames(void) {
 
 - (void)point:(BOOL)held {
     _holdingToPoint = held;
+    [self rotationRulesChanged];
     if (held) [self startPhoneMotion];
 }
 

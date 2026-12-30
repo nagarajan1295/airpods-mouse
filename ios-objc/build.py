@@ -42,8 +42,8 @@ plist = {
     "CFBundleDisplayName": "AirPods Mouse",
     "CFBundleExecutable": "AirPodsMouse",
     "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": "1.8",
-    "CFBundleVersion": "9",
+    "CFBundleShortVersionString": "1.9",
+    "CFBundleVersion": "10",
     "CFBundleSupportedPlatforms": ["iPhoneOS"],
     "DTPlatformName": "iphoneos",
     "LSRequiresIPhoneOS": True,
@@ -54,7 +54,9 @@ plist = {
                                                                          "AppIcon76x76"]}},
     "UILaunchScreen": {},
     "UIBackgroundModes": ["audio"],  # keep streaming after leaving the app
-    "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
+    "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait",
+                                         "UIInterfaceOrientationLandscapeLeft",
+                                         "UIInterfaceOrientationLandscapeRight"],
     "NSMotionUsageDescription": "Reads AirPods head movement to control your PC's mouse.",
     "NSLocalNetworkUsageDescription": "Sends head movement to your PC on this Wi-Fi network.",
 }
@@ -66,7 +68,7 @@ def icon(size):
     return data.getvalue()
 
 
-NOTES = "Full-screen trackpad, presenter pad, more keys, volume button fixes."
+NOTES = "Landscape on every tab except the Pointer."
 ipa = out / "AirPodsMouse.ipa"
 with zipfile.ZipFile(ipa, "w", zipfile.ZIP_DEFLATED) as z:
     for name, data, mode in (("AirPodsMouse", binary.read_bytes(), 0o755),
