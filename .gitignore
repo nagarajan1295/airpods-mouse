@@ -6,6 +6,7 @@ __pycache__/
 windows/airpods_mouse_settings.json
 windows/desk_calibration.json
 windows/receiver.log
+windows/receiver.old.log
 windows/paired_phone.json
 windows/desk_calibration_phone.json
 # Xcode

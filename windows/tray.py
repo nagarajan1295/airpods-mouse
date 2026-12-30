@@ -83,6 +83,11 @@ class Tray:
         threading.Thread(target=self.watch, args=(self.proc,), daemon=True).start()
 
     def watch(self, proc: subprocess.Popen) -> None:
+        if LOG.exists():
+            try:
+                LOG.replace(HERE / "receiver.old.log")
+            except OSError:
+                pass
         with LOG.open("w", encoding="utf-8") as log:
             for line in proc.stderr:
                 log.write(line)

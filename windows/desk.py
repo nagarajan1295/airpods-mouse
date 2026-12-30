@@ -294,6 +294,7 @@ class DeskReceiver(Receiver):
         return aim
 
     def _after_click(self, aim: tuple[int, int] | None) -> None:
+        self._seen = self._yield_from = None  # aiming the click moved it, not the desk mouse
         if self._last_sample is not None and not self.scrolling:
             self._assist.clicked(self._last_sample.t, aim or self._mouse.position())
 
@@ -406,8 +407,8 @@ class DeskReceiver(Receiver):
     def _mouse_has_it(self, sample: Sample) -> bool:
         """The PC's own mouse wins: stay out of its way until it rests and the head moves."""
         cursor = self._mouse.position()
-        moved = self._seen is not None and (abs(cursor[0] - self._seen[0]) > 3
-                                            or abs(cursor[1] - self._seen[1]) > 3)
+        moved = self._seen is not None and (abs(cursor[0] - self._seen[0]) > 6
+                                            or abs(cursor[1] - self._seen[1]) > 6)
         self._seen = cursor
         if not moved and self._yield_from is None:
             return False
@@ -415,15 +416,18 @@ class DeskReceiver(Receiver):
         self._last_sample = sample
         aim = self._cursor_for(sample)
         if moved:
-            self._yield_until, self._yield_from = sample.t + 1.0, aim
+            if self._yield_from is None:
+                log.info("Cursor moved by the PC mouse or trackpad: head pointing waits")
+            self._yield_until, self._yield_from = self._clock() + 0.6, aim
             self._assist.reset()
             self._history.clear()
             self._recent = []
             return True
-        if sample.t < self._yield_until or (abs(aim[0] - self._yield_from[0]) < 60
-                                            and abs(aim[1] - self._yield_from[1]) < 60):
+        if self._clock() < self._yield_until or (abs(aim[0] - self._yield_from[0]) < 30
+                                                 and abs(aim[1] - self._yield_from[1]) < 30):
             return True
         self._yield_from = None
+        log.info("Head pointing resumed")
         return False
 
     def _drive(self, sample: Sample) -> None:

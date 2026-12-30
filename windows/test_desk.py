@@ -398,7 +398,16 @@ def test_click_after_trackpad_use_stays_where_the_cursor_is():
 
 def test_the_pc_mouse_wins_until_it_rests_and_the_head_moves():
     head = calibrated()
+    head.rx._clock = lambda: head.t
     head.look(0, 0)
     head.mouse.move(100, 100)  # the desk mouse
     assert head.look(0, 0, seconds=3) == (100, 100)
     assert close(head.look(-30, 0, seconds=2), (1919, 540))
+
+
+def test_an_aimed_click_does_not_look_like_the_pc_mouse():
+    head = calibrated()
+    head.look(0, 0)
+    head.mouse.move(100, 100)
+    head.rx._after_click((100, 100))
+    assert close(head.look(0, 0, seconds=1), (960, 540))  # after the click's short hold
